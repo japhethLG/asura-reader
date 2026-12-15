@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Stacked page bars: a long-strip reader, abstracted. -->
+    <path
+        android:fillColor="#913FE2"
+        android:pathData="M32,32 h44 a5,5 0 0 1 0,10 h-44 a5,5 0 0 1 0,-10 z" />
+    <path
+        android:fillColor="#B27BF0"
+        android:pathData="M32,48 h32 a5,5 0 0 1 0,10 h-32 a5,5 0 0 1 0,-10 z" />
+    <path
+        android:fillColor="#7A2FC0"
+        android:pathData="M32,64 h38 a5,5 0 0 1 0,10 h-38 a5,5 0 0 1 0,-10 z" />
+</vector>

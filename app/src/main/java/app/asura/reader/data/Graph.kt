@@ -1,0 +1,33 @@
+package app.asura.reader.data
+
+import android.app.Application
+import app.asura.reader.data.local.LibraryStore
+import app.asura.reader.data.remote.AsuraClient
+import java.util.concurrent.TimeUnit
+import okhttp3.OkHttpClient
+
+/**
+ * Manual dependency graph. The app is small enough that a container is more ceremony
+ * than value; workers reach the same singletons through here.
+ */
+object Graph {
+    lateinit var app: Application
+        private set
+
+    val store: LibraryStore by lazy { LibraryStore(app) }
+    val api: AsuraClient by lazy { AsuraClient() }
+    val repo: LibraryRepository by lazy { LibraryRepository(api, store, app) }
+
+    /** Plain HTTP client for GitHub OTA checks and APK downloads. */
+    val updateHttp: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
+
+    fun init(application: Application) {
+        app = application
+    }
+}

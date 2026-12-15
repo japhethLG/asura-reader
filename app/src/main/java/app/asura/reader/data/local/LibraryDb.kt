@@ -1,0 +1,69 @@
+package app.asura.reader.data.local
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+
+class LibraryDb(context: Context) : SQLiteOpenHelper(context, NAME, null, VERSION) {
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE series (
+                id INTEGER PRIMARY KEY,
+                slug TEXT NOT NULL,
+                title TEXT NOT NULL,
+                cover TEXT NOT NULL DEFAULT '',
+                description TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT '',
+                type TEXT NOT NULL DEFAULT '',
+                author TEXT NOT NULL DEFAULT '',
+                artist TEXT NOT NULL DEFAULT '',
+                genres TEXT NOT NULL DEFAULT '',
+                rating REAL NOT NULL DEFAULT 0,
+                chapter_count INTEGER NOT NULL DEFAULT 0,
+                followed INTEGER NOT NULL DEFAULT 0,
+                added_at INTEGER NOT NULL DEFAULT 0,
+                refreshed_at INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent(),
+        )
+        db.execSQL(
+            """
+            CREATE TABLE chapters (
+                series_id INTEGER NOT NULL,
+                number REAL NOT NULL,
+                chapter_id INTEGER NOT NULL DEFAULT 0,
+                title TEXT,
+                published_at TEXT,
+                page_count INTEGER NOT NULL DEFAULT 0,
+                is_premium INTEGER NOT NULL DEFAULT 0,
+                state INTEGER NOT NULL DEFAULT 0,
+                progress INTEGER NOT NULL DEFAULT 0,
+                local_dir TEXT,
+                pages_json TEXT,
+                downloaded_at INTEGER,
+                PRIMARY KEY (series_id, number)
+            )
+            """.trimIndent(),
+        )
+        db.execSQL("CREATE INDEX idx_chapters_state ON chapters(state)")
+        db.execSQL(
+            """
+            CREATE TABLE progress (
+                series_id INTEGER PRIMARY KEY,
+                chapter REAL NOT NULL,
+                page INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent(),
+        )
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+
+    companion object {
+        private const val NAME = "asura-library.db"
+        private const val VERSION = 1
+    }
+}

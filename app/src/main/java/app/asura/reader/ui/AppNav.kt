@@ -1,0 +1,243 @@
+package app.asura.reader.ui
+
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.net.Uri
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavHostController
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import app.asura.reader.BuildConfig
+import app.asura.reader.data.Graph
+import app.asura.reader.data.remote.chapterKey
+import app.asura.reader.data.update.ReleaseInfo
+import app.asura.reader.data.update.Updates
+import app.asura.reader.ui.browse.BrowseScreen
+import app.asura.reader.ui.common.UpdateBanner
+import app.asura.reader.ui.common.UpdatesDialog
+import app.asura.reader.ui.downloads.DownloadsScreen
+import app.asura.reader.ui.library.LibraryScreen
+import app.asura.reader.ui.reader.ReaderScreen
+import app.asura.reader.ui.series.SeriesScreen
+import kotlinx.coroutines.launch
+
+private object Routes {
+    const val LIBRARY = "library"
+    const val BROWSE = "browse"
+    const val DOWNLOADS = "downloads"
+    const val SERIES = "series/{seriesId}?slug={slug}"
+    const val READER = "reader/{seriesId}/{number}"
+
+    fun series(id: Long, slug: String? = null): String =
+        "series/$id?slug=${Uri.encode(slug.orEmpty())}"
+
+    fun reader(seriesId: Long, number: Double): String =
+        "reader/$seriesId/${number.chapterKey()}"
+}
+
+private data class Tab(val route: String, val label: String, val icon: ImageVector)
+
+private val tabs = listOf(
+    Tab(Routes.LIBRARY, "Library", Icons.AutoMirrored.Filled.MenuBook),
+    Tab(Routes.BROWSE, "Browse", Icons.Default.Explore),
+    Tab(Routes.DOWNLOADS, "Downloads", Icons.Default.Download),
+)
+
+@Composable
+fun AppNav() {
+    val nav = rememberNavController()
+    val backStackEntry by nav.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route
+    val showTabs = tabs.any { it.route == currentRoute }
+
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+
+    var updateOffer by remember { mutableStateOf<ReleaseInfo?>(null) }
+    var downloadProgress by remember { mutableStateOf<Float?>(null) }
+    var showUpdatesDialog by remember { mutableStateOf(false) }
+
+    // Check GitHub on every app open (debounced to once a minute inside Updates.check).
+    // Debug builds skip automatic checks because a release APK installs beside them.
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && !BuildConfig.DEBUG) {
+                scope.launch {
+                    val offer = Updates.check(context, Graph.updateHttp)
+                    if (offer != null) Updates.cancelNotification(context)
+                    updateOffer = offer
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    fun startInstall(info: ReleaseInfo) {
+        val activity = context.findActivity() ?: return
+        scope.launch {
+            Updates.install(activity, Graph.updateHttp, info) { progress ->
+                downloadProgress = progress
+            }
+        }
+    }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        bottomBar = {
+            if (showTabs) {
+                Column {
+                    updateOffer?.let { info ->
+                        UpdateBanner(
+                            info = info,
+                            downloadProgress = downloadProgress,
+                            onUpdate = { startInstall(info) },
+                            onDismiss = {
+                                Updates.skip(context, info.versionCode)
+                                updateOffer = null
+                            },
+                        )
+                    }
+                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                        tabs.forEach { tab ->
+                            NavigationBarItem(
+                                selected = currentRoute == tab.route,
+                                onClick = { nav.switchTab(tab.route) },
+                                icon = { Icon(tab.icon, contentDescription = null) },
+                                label = { Text(tab.label) },
+                            )
+                        }
+                    }
+                }
+            }
+        },
+    ) { padding ->
+        NavHost(
+            navController = nav,
+            startDestination = Routes.LIBRARY,
+            modifier = Modifier.padding(padding),
+        ) {
+            composable(Routes.LIBRARY) {
+                LibraryScreen(
+                    onOpenSeries = { id -> nav.navigate(Routes.series(id)) },
+                    onBrowse = { nav.switchTab(Routes.BROWSE) },
+                    onCheckUpdates = { showUpdatesDialog = true },
+                    hasUpdate = updateOffer != null,
+                )
+            }
+
+            composable(Routes.BROWSE) {
+                BrowseScreen(onOpen = { slug -> nav.navigate(Routes.series(0L, slug)) })
+            }
+
+            composable(Routes.DOWNLOADS) {
+                DownloadsScreen(
+                    onOpenSeries = { id -> nav.navigate(Routes.series(id)) },
+                    onBrowse = { nav.switchTab(Routes.BROWSE) },
+                )
+            }
+
+            composable(
+                route = Routes.SERIES,
+                arguments = listOf(
+                    navArgument("seriesId") { type = NavType.LongType },
+                    navArgument("slug") {
+                        type = NavType.StringType
+                        defaultValue = ""
+                    },
+                ),
+            ) { entry ->
+                val id = entry.arguments?.getLong("seriesId") ?: 0L
+                val slug = entry.arguments?.getString("slug")?.takeIf { it.isNotBlank() }
+                SeriesScreen(
+                    routeId = id,
+                    slug = slug,
+                    onBack = { nav.popBackStack() },
+                    onRead = { seriesId, number ->
+                        nav.navigate(Routes.reader(seriesId, number))
+                    },
+                )
+            }
+
+            composable(
+                route = Routes.READER,
+                arguments = listOf(
+                    navArgument("seriesId") { type = NavType.LongType },
+                    navArgument("number") { type = NavType.StringType },
+                ),
+            ) { entry ->
+                val seriesId = entry.arguments?.getLong("seriesId") ?: 0L
+                val number = entry.arguments?.getString("number")?.toDoubleOrNull() ?: 1.0
+                ReaderScreen(
+                    seriesId = seriesId,
+                    number = number,
+                    onBack = { nav.popBackStack() },
+                    onNavigate = { next ->
+                        // Replace the current reader entry so chapter hopping doesn't
+                        // grow the back stack.
+                        nav.navigate(Routes.reader(seriesId, next)) {
+                            popUpTo(Routes.READER) { inclusive = true }
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    if (showUpdatesDialog) {
+        UpdatesDialog(
+            currentOffer = updateOffer,
+            downloadProgress = downloadProgress,
+            onOfferFound = { updateOffer = it },
+            onInstall = { startInstall(it) },
+            onDismiss = { showUpdatesDialog = false },
+        )
+    }
+}
+
+private fun NavHostController.switchTab(route: String) {
+    navigate(route) {
+        popUpTo(graph.findStartDestination().id) { saveState = true }
+        launchSingleTop = true
+        restoreState = true
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
