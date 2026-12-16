@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -71,8 +72,10 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,11 +91,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.asura.reader.data.Graph
 import app.asura.reader.data.local.ChapterRow
 import app.asura.reader.data.local.ChapterState
 import app.asura.reader.data.local.SeriesRow
+import app.asura.reader.data.remote.CommentTarget
 import app.asura.reader.data.remote.chapterKey
 import app.asura.reader.data.remote.chapterLabel
+import app.asura.reader.ui.common.AsuraSegmentedTabs
+import app.asura.reader.ui.common.CommentCard
+import app.asura.reader.ui.common.CommentComposerBar
+import app.asura.reader.ui.common.CommentSort
+import app.asura.reader.ui.common.CommentsController
 import app.asura.reader.ui.common.Cover
 import app.asura.reader.ui.common.ErrorState
 import app.asura.reader.ui.common.LoadingState
@@ -123,6 +134,12 @@ import app.asura.reader.util.formatDate
 import app.asura.reader.util.formatRating
 import app.asura.reader.util.formatRelativeTime
 import app.asura.reader.util.stripHtml
+import kotlinx.coroutines.launch
+
+private enum class SeriesTab(val label: String) {
+    Chapters("Chapters"),
+    Comments("Comments"),
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -134,6 +151,7 @@ fun SeriesScreen(
     onGenreClick: (String) -> Unit = {},
     onAuthorClick: (String) -> Unit = {},
     onArtistClick: (String) -> Unit = {},
+    onOpenLogin: () -> Unit = {},
 ) {
     val viewModel: SeriesViewModel = appViewModel(key = "series-$routeId-$slug") {
         SeriesViewModel(routeId, slug)
@@ -142,7 +160,9 @@ fun SeriesScreen(
     val allChapters = viewModel.chapters
     val visibleChapters = viewModel.filteredChapters
     val snackbarHostState = remember { SnackbarHostState() }
+    val session by Graph.accountPrefs.session.collectAsStateWithLifecycle()
     var showCoverViewer by remember { mutableStateOf(false) }
+    var showRateDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(viewModel.notice) {
         val message = viewModel.notice ?: return@LaunchedEffect
@@ -205,6 +225,10 @@ fun SeriesScreen(
                         onToggleFollow = viewModel::toggleFollow,
                         onToggleAutoDownload = viewModel::toggleAutoDownload,
                         onCoverClick = { showCoverViewer = true },
+                        onRateClick = {
+                            if (session == null) onOpenLogin() else showRateDialog = true
+                        },
+                        onOpenLogin = onOpenLogin,
                         onGenreClick = onGenreClick,
                         onAuthorClick = onAuthorClick,
                         onArtistClick = onArtistClick,
@@ -234,6 +258,17 @@ fun SeriesScreen(
             onDismiss = { showCoverViewer = false },
         )
     }
+
+    if (showRateDialog && series != null) {
+        RateSeriesDialog(
+            title = series.title,
+            onDismiss = { showRateDialog = false },
+            onRate = { rating ->
+                showRateDialog = false
+                viewModel.rateSeries(rating)
+            },
+        )
+    }
 }
 
 @Composable
@@ -256,6 +291,8 @@ private fun SeriesBody(
     onToggleFollow: () -> Unit,
     onToggleAutoDownload: () -> Unit,
     onCoverClick: () -> Unit,
+    onRateClick: () -> Unit,
+    onOpenLogin: () -> Unit,
     onGenreClick: (String) -> Unit,
     onAuthorClick: (String) -> Unit,
     onArtistClick: (String) -> Unit,
@@ -269,6 +306,18 @@ private fun SeriesBody(
     onMarkRead: (Double, Boolean) -> Unit,
     onMarkReadUpTo: (Double) -> Unit,
 ) {
+    var activeTab by remember(series.id) { mutableStateOf(SeriesTab.Chapters) }
+    val commentsController = remember(series.id) { CommentsController(CommentTarget.Series(series.id)) }
+    val session by Graph.accountPrefs.session.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    var commentText by remember { mutableStateOf("") }
+
+    LaunchedEffect(activeTab, series.id) {
+        if (activeTab == SeriesTab.Comments && commentsController.items.isEmpty() && commentsController.loading) {
+            commentsController.load()
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 28.dp),
@@ -286,6 +335,7 @@ private fun SeriesBody(
                 onToggleFollow = onToggleFollow,
                 onToggleAutoDownload = onToggleAutoDownload,
                 onCoverClick = onCoverClick,
+                onRateClick = onRateClick,
                 onGenreClick = onGenreClick,
                 onAuthorClick = onAuthorClick,
                 onArtistClick = onArtistClick,
@@ -296,8 +346,27 @@ private fun SeriesBody(
             )
         }
 
-        // Website-style ChapterListReact panel header
-        item(key = "chapters-panel-header") {
+        // Chapters / Comments switcher
+        item(key = "section-tabs") {
+            Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+                AsuraSegmentedTabs(
+                    options = listOf(
+                        SeriesTab.Chapters to "Chapters ($totalChapterCount)",
+                        SeriesTab.Comments to if (commentsController.total > 0) {
+                            "Comments (${commentsController.total})"
+                        } else {
+                            "Comments"
+                        },
+                    ),
+                    selected = activeTab,
+                    onSelect = { activeTab = it },
+                )
+            }
+        }
+
+        if (activeTab == SeriesTab.Chapters) {
+            // Website-style ChapterListReact panel header
+            item(key = "chapters-panel-header") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -439,6 +508,117 @@ private fun SeriesBody(
                 )
             }
         }
+        } else {
+            // Native Series Comments panel (Top / Newest / Oldest + Composer + Votes + Replies)
+            item(key = "comments-header") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(AsuraSurface)
+                        .border(1.dp, AsuraOutline, RoundedCornerShape(10.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    AsuraSegmentedTabs(
+                        options = CommentSort.entries.map { it to it.label },
+                        selected = commentsController.sort,
+                        onSelect = { sort -> scope.launch { commentsController.load(sort) } },
+                    )
+                    CommentComposerBar(
+                        signedIn = session != null,
+                        text = commentText,
+                        onTextChange = { commentText = it },
+                        posting = commentsController.posting,
+                        placeholder = "Discuss this series…",
+                        onSubmit = {
+                            scope.launch {
+                                if (commentsController.post(commentText)) commentText = ""
+                            }
+                        },
+                        onSignIn = onOpenLogin,
+                    )
+                    commentsController.notice?.let { msg ->
+                        Text(
+                            text = msg,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.clickable { commentsController.clearNotice() },
+                        )
+                    }
+                }
+            }
+
+            when {
+                commentsController.loading -> item(key = "comments-loading") {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(32.dp),
+                        contentAlignment = Alignment.Center,
+                    ) { CircularProgressIndicator(color = AsuraPurple) }
+                }
+
+                commentsController.error != null -> item(key = "comments-error") {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = commentsController.error ?: "Could not load comments.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AsuraTextSubtle,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(onClick = { scope.launch { commentsController.load() } }) {
+                            Text("Try again")
+                        }
+                    }
+                }
+
+                commentsController.items.isEmpty() -> item(key = "comments-empty") {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(32.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("No comments yet.", style = MaterialTheme.typography.bodySmall, color = AsuraTextSubtle)
+                    }
+                }
+
+                else -> {
+                    items(commentsController.items, key = { "c-${it.id}" }) { comment ->
+                        Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
+                            CommentCard(
+                                comment = comment,
+                                replies = commentsController.expandedReplies[comment.id] ?: comment.replies,
+                                repliesLoading = comment.id in commentsController.loadingReplies,
+                                currentUserId = session?.userId,
+                                signedIn = session != null,
+                                onVote = { id, v -> scope.launch { commentsController.vote(id, v) } },
+                                onLoadReplies = { scope.launch { commentsController.loadReplies(comment.id) } },
+                                onReply = { parentId, text -> scope.launch { commentsController.post(text, parentId) } },
+                                onEdit = { id, text -> scope.launch { commentsController.edit(id, text) } },
+                                onDelete = { id -> scope.launch { commentsController.delete(id) } },
+                                onSignInPrompt = onOpenLogin,
+                            )
+                        }
+                    }
+                    if (commentsController.hasMore) {
+                        item(key = "comments-more") {
+                            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
+                                OutlinedButton(
+                                    onClick = { scope.launch { commentsController.loadMore() } },
+                                    enabled = !commentsController.loadingMore,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(8.dp),
+                                ) {
+                                    Text(if (commentsController.loadingMore) "Loading…" else "Load more comments")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -456,6 +636,7 @@ private fun SeriesHeader(
     onToggleFollow: () -> Unit,
     onToggleAutoDownload: () -> Unit,
     onCoverClick: () -> Unit,
+    onRateClick: () -> Unit,
     onGenreClick: (String) -> Unit,
     onAuthorClick: (String) -> Unit,
     onArtistClick: (String) -> Unit,
@@ -579,9 +760,12 @@ private fun SeriesHeader(
                         icon = Icons.Default.Star,
                         iconTint = StatGoldEnd,
                         value = formatRating(series.rating),
-                        label = "Rating",
+                        label = "Rate ★",
                         gradient = listOf(StatGoldStart, StatGoldEnd),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(onClick = onRateClick),
                     )
                     StatDivider()
                     GradientStatCell(
@@ -1042,6 +1226,94 @@ private fun FullscreenCoverViewer(url: String, title: String, onDismiss: () -> U
                     .clip(RoundedCornerShape(8.dp)),
             )
         }
+    }
+}
+
+@Composable
+private fun RateSeriesDialog(
+    title: String,
+    onDismiss: () -> Unit,
+    onRate: (Int) -> Unit,
+) {
+    var selected by remember { mutableIntStateOf(10) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = AsuraSurface,
+        title = {
+            Text(
+                text = "Rate Series",
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+            )
+        },
+        text = {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AsuraTextMuted,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    text = "★ $selected / 10",
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = AsuraGold,
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    (1..5).forEach { n ->
+                        RateChip(n, selected == n, Modifier.weight(1f)) { selected = n }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    (6..10).forEach { n ->
+                        RateChip(n, selected == n, Modifier.weight(1f)) { selected = n }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onRate(selected) },
+                colors = ButtonDefaults.buttonColors(containerColor = AsuraPurple),
+            ) {
+                Text("Submit")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+@Composable
+private fun RateChip(value: Int, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (selected) AsuraPurple else AsuraSurfaceHigh)
+            .border(1.dp, if (selected) AsuraPurple else AsuraOutline, RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = value.toString(),
+            fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
+            color = Color.White,
+        )
     }
 }
 

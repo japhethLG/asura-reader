@@ -136,13 +136,10 @@ fun HomeScreen(
             IconButton(onClick = onSearch) {
                 Icon(Icons.Default.Search, contentDescription = "Search catalog", tint = Color.White)
             }
-            IconButton(onClick = onOpenSettings) {
-                Icon(
-                    imageVector = Icons.Default.Settings,
-                    contentDescription = "Settings",
-                    tint = if (hasUpdate) AsuraGold else Color.White.copy(alpha = 0.92f),
-                )
-            }
+            app.asura.reader.ui.account.AccountHeaderButton(
+                onClick = onOpenSettings,
+                hasUpdate = hasUpdate,
+            )
         },
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {

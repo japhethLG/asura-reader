@@ -74,6 +74,8 @@ import app.asura.reader.data.local.AppPrefs
 import app.asura.reader.data.local.ReadingWidth
 import app.asura.reader.data.work.AppNotifications
 import app.asura.reader.data.work.ChapterChecker
+import app.asura.reader.data.work.DailyTokenClaimer
+import app.asura.reader.data.work.DailyTokenPolicy
 import app.asura.reader.ui.common.AsuraSegmentedTabs
 import app.asura.reader.ui.common.ScreenScaffold
 import app.asura.reader.ui.theme.AsuraAccent
@@ -98,6 +100,7 @@ import kotlinx.coroutines.withContext
 fun SettingsScreen(
     onBack: () -> Unit,
     onOpenLogin: () -> Unit,
+    onOpenProfile: (String) -> Unit = {},
     onCheckAppUpdates: () -> Unit,
     hasAppUpdate: Boolean,
 ) {
@@ -111,6 +114,7 @@ fun SettingsScreen(
 
     var checkingNow by remember { mutableStateOf(false) }
     var syncingAccount by remember { mutableStateOf(false) }
+    var claimingTokenNow by remember { mutableStateOf(false) }
     var downloadBytes by remember { mutableLongStateOf(0L) }
     var cacheBytes by remember { mutableLongStateOf(0L) }
     var notifPermissionGranted by remember { mutableStateOf(AppNotifications.hasPermission(context)) }
@@ -169,7 +173,7 @@ fun SettingsScreen(
                                     runCatching { Graph.repo.syncAccount() }
                                         .onSuccess { report ->
                                             snackbarHostState.showSnackbar(
-                                                "Synced account: ${report.bookmarksImported} bookmarks imported, ${report.historyUpdated} read series updated.",
+                                                "Two-way sync done: ${report.bookmarksImported} pulled, ${report.bookmarksPushed} pushed, ${report.historyUpdated} read synced.",
                                             )
                                         }
                                         .onFailure {
@@ -183,9 +187,88 @@ fun SettingsScreen(
                             onSignOut = {
                                 scope.launch {
                                     Graph.repo.signOut()
+                                    DailyTokenClaimer.clearLocalClaimState()
+                                    DailyTokenClaimer.syncSchedule(context)
                                     snackbarHostState.showSnackbar("Signed out.")
                                 }
                             },
+                        )
+
+                        Spacer(Modifier.height(10.dp))
+                        HorizontalDivider(color = AsuraOutline)
+                        Spacer(Modifier.height(6.dp))
+
+                        val claimedToday = appSettings.lastTokenClaimUtcDay == DailyTokenPolicy.utcDayKey()
+                        val tokenSubtitle = buildString {
+                            if (session == null) {
+                                append("Sign in to automatically claim 1 free token daily (5 unlocks an early-access chapter)")
+                            } else if (claimedToday) {
+                                append("Claimed today")
+                                if (appSettings.lastKnownTokenBalance >= 0) {
+                                    append(" · Balance: ${appSettings.lastKnownTokenBalance} tokens")
+                                }
+                            } else {
+                                append("Automatically claims 1 free token daily on app open and in the background")
+                            }
+                        }
+                        SwitchSetting(
+                            title = "Auto-claim daily token",
+                            subtitle = tokenSubtitle,
+                            checked = appSettings.autoClaimDailyToken,
+                            onCheckedChange = { enabled ->
+                                Graph.appPrefs.update { it.copy(autoClaimDailyToken = enabled) }
+                                DailyTokenClaimer.syncSchedule(context)
+                                if (enabled && session != null) {
+                                    scope.launch {
+                                        val res = DailyTokenClaimer.claimIfEligible(context, force = false)
+                                        if (res?.justClaimed == true) {
+                                            snackbarHostState.showSnackbar("Daily token claimed! Balance: ${res.balance} tokens.")
+                                        }
+                                    }
+                                }
+                            },
+                        )
+
+                        if (session != null) {
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedButton(
+                                enabled = !claimingTokenNow,
+                                onClick = {
+                                    scope.launch {
+                                        claimingTokenNow = true
+                                        val res = DailyTokenClaimer.claimIfEligible(context, force = true)
+                                        val msg = when {
+                                            res == null -> "Sign in to claim your daily token."
+                                            res.justClaimed -> "Daily token claimed! (+1 · Balance: ${res.balance} tokens)"
+                                            res.claimedToday -> "Already claimed today · Balance: ${res.balance} tokens"
+                                            else -> res.error ?: "Could not claim daily token right now."
+                                        }
+                                        snackbarHostState.showSnackbar(msg)
+                                        claimingTokenNow = false
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(8.dp),
+                            ) {
+                                if (claimingTokenNow) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = AsuraPurple)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Checking daily token…")
+                                } else {
+                                    Text(if (claimedToday) "Refresh daily token status" else "Claim daily token now")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 1b. Full Asura Profile, Privacy, Preferences & Security (when signed in)
+                session?.let { activeSession ->
+                    item(key = "asura-account-management") {
+                        AsuraAccountManagementSection(
+                            session = activeSession,
+                            onOpenProfile = onOpenProfile,
+                            onMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
                         )
                     }
                 }
@@ -210,19 +293,55 @@ fun SettingsScreen(
                         if (appSettings.checkNewChapters) {
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                text = "Check interval",
+                                text = "Update strategy",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = AsuraTextMuted,
                             )
                             Spacer(Modifier.height(6.dp))
                             AsuraSegmentedTabs(
-                                options = AppPrefs.CHECK_INTERVALS.map { it to "${it}h" },
-                                selected = appSettings.checkIntervalHours,
-                                onSelect = { hours ->
-                                    Graph.appPrefs.update { it.copy(checkIntervalHours = hours) }
-                                    ChapterChecker.syncSchedule(context)
+                                options = listOf(
+                                    true to "Smart (Dynamic)",
+                                    false to "Fixed Interval",
+                                ),
+                                selected = appSettings.smartSchedule,
+                                onSelect = { smart ->
+                                    Graph.appPrefs.update { it.copy(smartSchedule = smart) }
+                                    if (smart) {
+                                        scope.launch(Dispatchers.IO) { ChapterChecker.recomputeSmartSchedule(context) }
+                                    } else {
+                                        ChapterChecker.syncSchedule(context)
+                                    }
                                 },
                             )
+                            Spacer(Modifier.height(6.dp))
+                            if (appSettings.smartSchedule) {
+                                val unlockHint = remember(appSettings.nextUnlockCheckAt) {
+                                    val remainingMin = (appSettings.nextUnlockCheckAt - System.currentTimeMillis()) / 60_000L
+                                    when {
+                                        remainingMin <= 0L -> null
+                                        remainingMin >= 60L -> "Next unlock wakeup in ${remainingMin / 60}h ${remainingMin % 60}m"
+                                        else -> "Next unlock wakeup in ${remainingMin}m"
+                                    }
+                                }
+                                Text(
+                                    text = buildString {
+                                        append("Uses a 1-request feed check on app open, adapts cadence (${appSettings.nextAdaptiveMinutes}m right now) to release schedules, and wakes up right when early-access chapters unlock.")
+                                        if (unlockHint != null) append("\n").append(unlockHint).append(".")
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AsuraTextSubtle,
+                                    lineHeight = 16.sp,
+                                )
+                            } else {
+                                AsuraSegmentedTabs(
+                                    options = AppPrefs.CHECK_INTERVALS.map { it to "${it}h" },
+                                    selected = appSettings.checkIntervalHours,
+                                    onSelect = { hours ->
+                                        Graph.appPrefs.update { it.copy(checkIntervalHours = hours) }
+                                        ChapterChecker.syncSchedule(context)
+                                    },
+                                )
+                            }
                             Spacer(Modifier.height(6.dp))
                             SwitchSetting(
                                 title = "Check on Wi-Fi only",
@@ -390,6 +509,14 @@ fun SettingsScreen(
                             checked = appSettings.notifyDownloads,
                             onCheckedChange = { v ->
                                 Graph.appPrefs.update { it.copy(notifyDownloads = v) }
+                            },
+                        )
+                        SwitchSetting(
+                            title = "Daily token claimed alerts",
+                            subtitle = "Notify when your free daily token is automatically claimed in the background",
+                            checked = appSettings.notifyDailyToken,
+                            onCheckedChange = { v ->
+                                Graph.appPrefs.update { it.copy(notifyDailyToken = v) }
                             },
                         )
                     }

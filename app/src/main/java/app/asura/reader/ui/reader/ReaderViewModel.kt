@@ -10,6 +10,7 @@ import app.asura.reader.data.ReaderPage
 import app.asura.reader.data.local.ChapterRow
 import app.asura.reader.data.local.ReaderSettings
 import app.asura.reader.data.reader.Tiles
+import app.asura.reader.data.remote.CommentTarget
 import app.asura.reader.data.remote.SeriesSummary
 import app.asura.reader.data.remote.chapterKey
 import java.io.File
@@ -70,6 +71,12 @@ class ReaderViewModel(
         private set
     var seriesTitle by mutableStateOf("")
         private set
+    var seriesCover by mutableStateOf("")
+        private set
+    var chapterId by mutableStateOf(0L)
+        private set
+    var commentCount by mutableStateOf<Int?>(null)
+        private set
     var chapterTitle by mutableStateOf<String?>(null)
         private set
     var offline by mutableStateOf(false)
@@ -107,8 +114,22 @@ class ReaderViewModel(
             error = null
             preloadedNext = false
 
-            seriesTitle = withContext(Dispatchers.IO) { store.series(seriesId)?.title ?: "" }
-            chapterTitle = withContext(Dispatchers.IO) { store.chapter(seriesId, number)?.title }
+            val seriesRow = withContext(Dispatchers.IO) { store.series(seriesId) }
+            seriesTitle = seriesRow?.title ?: ""
+            seriesCover = seriesRow?.cover ?: ""
+            val localChapter = withContext(Dispatchers.IO) { store.chapter(seriesId, number) }
+            chapterTitle = localChapter?.title
+            chapterId = localChapter?.chapterId ?: 0L
+            commentCount = null
+            if (chapterId > 0L) {
+                val cid = chapterId
+                viewModelScope.launch {
+                    val total = runCatching {
+                        repo.comments(CommentTarget.Chapter(cid), sort = "top", limit = 1).total
+                    }.getOrNull()
+                    if (total != null) commentCount = total
+                }
+            }
 
             runCatching { repo.reader(seriesId, number) }
                 .onSuccess { content ->

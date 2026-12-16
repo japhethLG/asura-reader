@@ -24,6 +24,15 @@ object Graph {
     val api: AsuraClient by lazy {
         AsuraClient(
             tokenProvider = { accountPrefs.current?.accessToken?.takeIf { it.isNotBlank() } },
+            tokenRefresher = {
+                val refresh = accountPrefs.current?.refreshToken?.takeIf { it.isNotBlank() }
+                    ?: return@AsuraClient null
+                runCatching {
+                    val fresh = api.refreshSession(refresh)
+                    accountPrefs.save(fresh)
+                    fresh.accessToken
+                }.getOrNull()
+            },
         )
     }
     val repo: LibraryRepository by lazy { LibraryRepository(api, store, accountPrefs, app) }

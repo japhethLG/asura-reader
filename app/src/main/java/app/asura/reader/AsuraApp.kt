@@ -6,6 +6,7 @@ import app.asura.reader.data.remote.imageHttpClient
 import app.asura.reader.data.update.Updates
 import app.asura.reader.data.work.AppNotifications
 import app.asura.reader.data.work.ChapterChecker
+import app.asura.reader.data.work.DailyTokenClaimer
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 
@@ -15,6 +16,7 @@ class AsuraApp : Application(), ImageLoaderFactory {
         Graph.init(this)
         AppNotifications.ensureChannels(this)
         ChapterChecker.syncSchedule(this)
+        DailyTokenClaimer.syncSchedule(this)
         if (!BuildConfig.DEBUG) {
             Updates.schedule(this)
         }

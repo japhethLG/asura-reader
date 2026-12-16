@@ -9,14 +9,26 @@ import app.asura.reader.data.local.DownloadedSeries
 import app.asura.reader.data.local.LibraryItem
 import app.asura.reader.data.local.LibraryStore
 import app.asura.reader.data.local.SeriesRow
+import app.asura.reader.data.remote.AccountSettingsState
 import app.asura.reader.data.remote.AsuraClient
 import app.asura.reader.data.remote.BrowseFilter
 import app.asura.reader.data.remote.BrowsePage
+import app.asura.reader.data.remote.CommentItem
+import app.asura.reader.data.remote.CommentTarget
+import app.asura.reader.data.remote.CommentsPage
+import app.asura.reader.data.remote.ConversationSummary
+import app.asura.reader.data.remote.DailyTokenStatus
+import app.asura.reader.data.remote.DirectMessage
+import app.asura.reader.data.remote.ForYouFeed
+import app.asura.reader.data.remote.FriendItem
 import app.asura.reader.data.remote.GenreRef
+import app.asura.reader.data.remote.HistoryEntry
 import app.asura.reader.data.remote.HomeFeed
 import app.asura.reader.data.remote.PageCodec
+import app.asura.reader.data.remote.PublicProfile
 import app.asura.reader.data.remote.SeriesDetail
 import app.asura.reader.data.remote.SeriesSummary
+import app.asura.reader.data.remote.UserCommentActivity
 import app.asura.reader.data.remote.chapterKey
 import app.asura.reader.data.remote.pageFileName
 import java.io.File
@@ -43,6 +55,7 @@ data class ReaderContent(
 
 data class SyncSummary(
     val bookmarksImported: Int,
+    val bookmarksPushed: Int,
     val historyUpdated: Int,
 )
 
@@ -192,6 +205,7 @@ class LibraryRepository(
 
         var imported = 0
         val cloudBookmarks = runCatching { api.bookmarks(limit = 100) }.getOrDefault(emptyList())
+        val cloudIds = cloudBookmarks.mapTo(HashSet()) { it.id }
         for (summary in cloudBookmarks) {
             val local = store.series(summary.id) ?: store.seriesBySlug(summary.slug)
             if (local == null) {
@@ -199,6 +213,15 @@ class LibraryRepository(
             } else if (!local.followed) {
                 store.setFollowed(local.id, true)
                 imported++
+            }
+        }
+
+        // Push locally followed titles that aren't bookmarked on the website yet (two-way sync).
+        var pushed = 0
+        val localFollowed = store.followed()
+        for (row in localFollowed) {
+            if (row.id !in cloudIds) {
+                if (api.addBookmark(row.id)) pushed++
             }
         }
 
@@ -214,7 +237,11 @@ class LibraryRepository(
         }
 
         accountPrefs.markSynced()
-        return SyncSummary(bookmarksImported = imported, historyUpdated = historyUpdated)
+        return SyncSummary(
+            bookmarksImported = imported,
+            bookmarksPushed = pushed,
+            historyUpdated = historyUpdated,
+        )
     }
 
     suspend fun signOut() = withContext(Dispatchers.IO) {
@@ -224,10 +251,281 @@ class LibraryRepository(
     }
 
     suspend fun markChapterRead(seriesId: Long, number: Double, read: Boolean = true) =
-        withContext(Dispatchers.IO) { store.markChapterRead(seriesId, number, read) }
+        withContext(Dispatchers.IO) {
+            store.markChapterRead(seriesId, number, read)
+            if (read && accountPrefs.current != null) {
+                val chapterId = store.chapter(seriesId, number)?.chapterId ?: 0L
+                if (chapterId > 0L) runCatching { api.recordChapterView(seriesId, chapterId) }
+            }
+        }
 
     suspend fun markChaptersReadUpTo(seriesId: Long, number: Double) =
-        withContext(Dispatchers.IO) { store.markChaptersReadUpTo(seriesId, number) }
+        withContext(Dispatchers.IO) {
+            store.markChaptersReadUpTo(seriesId, number)
+            if (accountPrefs.current != null) {
+                val chapterId = store.chapter(seriesId, number)?.chapterId ?: 0L
+                if (chapterId > 0L) runCatching { api.recordChapterView(seriesId, chapterId) }
+            }
+        }
+
+    // Ratings & Comments --------------------------------------------------------------
+
+    suspend fun rateSeries(seriesId: Long, rating: Int): Double? = withContext(Dispatchers.IO) {
+        val updated = api.rateSeries(seriesId, rating)
+        runCatching { refresh(seriesId) }
+        updated
+    }
+
+    suspend fun comments(
+        target: CommentTarget,
+        sort: String = "top",
+        offset: Int = 0,
+        limit: Int = 20,
+    ): CommentsPage = withContext(Dispatchers.IO) {
+        api.comments(target, sort, offset, limit)
+    }
+
+    suspend fun commentReplies(commentId: Long): List<CommentItem> = withContext(Dispatchers.IO) {
+        api.commentReplies(commentId)
+    }
+
+    suspend fun postComment(
+        target: CommentTarget,
+        content: String,
+        parentId: Long? = null,
+    ): CommentItem = withContext(Dispatchers.IO) {
+        api.postComment(target, content, parentId)
+    }
+
+    suspend fun editComment(commentId: Long, content: String): CommentItem? =
+        withContext(Dispatchers.IO) { api.editComment(commentId, content) }
+
+    suspend fun deleteComment(commentId: Long) = withContext(Dispatchers.IO) {
+        api.deleteComment(commentId)
+    }
+
+    suspend fun voteComment(commentId: Long, vote: Int) = withContext(Dispatchers.IO) {
+        api.voteComment(commentId, vote)
+    }
+
+    // Profile, Account Settings, History, Messages & For You --------------------------
+
+    suspend fun publicProfile(username: String): PublicProfile = withContext(Dispatchers.IO) {
+        api.publicProfile(username)
+    }
+
+    suspend fun userComments(username: String, limit: Int = 20, offset: Int = 0): List<UserCommentActivity> =
+        withContext(Dispatchers.IO) { api.userComments(username, limit, offset) }
+
+    suspend fun checkUsernameAvailable(username: String): Pair<Boolean, String?> =
+        withContext(Dispatchers.IO) { api.checkUsernameAvailable(username) }
+
+    suspend fun updateProfile(username: String? = null, description: String? = null) =
+        withContext(Dispatchers.IO) {
+            val updatedUsername = api.updateProfile(username, description)
+            val current = accountPrefs.current
+            if (current != null && !updatedUsername.isNullOrBlank()) {
+                accountPrefs.save(current.copy(username = updatedUsername))
+            }
+        }
+
+    suspend fun updateProfileVisibility(section: String, visibility: String) =
+        withContext(Dispatchers.IO) { api.updateProfileVisibility(section, visibility) }
+
+    suspend fun updatePassword(currentPassword: String, newPassword: String) =
+        withContext(Dispatchers.IO) { api.updatePassword(currentPassword, newPassword) }
+
+    suspend fun changeEmail(newEmail: String, password: String) =
+        withContext(Dispatchers.IO) { api.changeEmail(newEmail, password) }
+
+    suspend fun fetchAccountSettings(): AccountSettingsState = withContext(Dispatchers.IO) {
+        val username = accountPrefs.current?.username.orEmpty()
+        api.fetchAccountSettings(username)
+    }
+
+    suspend fun setContinueReadingEnabled(enabled: Boolean) =
+        withContext(Dispatchers.IO) { api.setContinueReadingEnabled(enabled) }
+
+    suspend fun setNewSeriesNotifications(enabled: Boolean) =
+        withContext(Dispatchers.IO) { api.setNewSeriesNotifications(enabled) }
+
+    suspend fun setCommentTint(tint: String) =
+        withContext(Dispatchers.IO) { api.setCommentTint(tint) }
+
+    suspend fun generateDiscordLinkCode(): String =
+        withContext(Dispatchers.IO) { api.generateDiscordLinkCode() }
+
+    suspend fun unlinkDiscord() = withContext(Dispatchers.IO) { api.unlinkDiscord() }
+
+    suspend fun unblockCommentUser(userId: Long) =
+        withContext(Dispatchers.IO) { api.unblockCommentUser(userId) }
+
+    /** Combines synced cloud reading history with local reading progress (deduplicated by slug). */
+    suspend fun readingHistory(): List<HistoryEntry> = withContext(Dispatchers.IO) {
+        val local = store.localReadingHistory()
+        val cloud = if (accountPrefs.current != null) {
+            runCatching { api.historyPage(limit = 40, offset = 0) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val merged = LinkedHashMap<String, HistoryEntry>()
+        for (entry in cloud) {
+            val key = entry.slug.ifBlank { entry.seriesId.toString() }
+            merged[key] = entry
+        }
+        for (entry in local) {
+            val key = entry.slug.ifBlank { entry.seriesId.toString() }
+            val existing = merged[key]
+            if (existing == null || entry.chapterNumber > existing.chapterNumber) {
+                merged[key] = entry.copy(
+                    id = existing?.id ?: entry.id,
+                    fromCloud = existing != null,
+                )
+            }
+        }
+        merged.values.toList()
+    }
+
+    suspend fun deleteHistoryItem(entry: HistoryEntry) = withContext(Dispatchers.IO) {
+        if (entry.fromCloud && accountPrefs.current != null && entry.id > 0L) {
+            runCatching { api.deleteHistoryEntry(entry.id) }
+        }
+        val localSeriesId = entry.seriesId.takeIf { it > 0L }
+            ?: store.seriesBySlug(entry.slug)?.id
+        if (localSeriesId != null) {
+            store.deleteProgress(localSeriesId)
+        }
+    }
+
+    suspend fun unreadMessageCount(): Int = withContext(Dispatchers.IO) {
+        if (accountPrefs.current == null) 0 else api.unreadMessageCount()
+    }
+
+    suspend fun conversations(): List<ConversationSummary> =
+        withContext(Dispatchers.IO) { api.conversations() }
+
+    suspend fun conversationMessages(conversationId: Long): List<DirectMessage> =
+        withContext(Dispatchers.IO) {
+            val me = accountPrefs.current?.username.orEmpty()
+            api.conversationMessages(conversationId, me)
+        }
+
+    suspend fun markConversationRead(conversationId: Long) =
+        withContext(Dispatchers.IO) { api.markConversationRead(conversationId) }
+
+    suspend fun sendConversationMessage(conversationId: Long, text: String): DirectMessage =
+        withContext(Dispatchers.IO) {
+            val me = accountPrefs.current?.username.orEmpty()
+            api.sendConversationMessage(conversationId, text, me)
+        }
+
+    suspend fun deleteConversationMessage(conversationId: Long, messageId: Long) =
+        withContext(Dispatchers.IO) { api.deleteConversationMessage(conversationId, messageId) }
+
+    suspend fun startDmConversation(username: String): Long =
+        withContext(Dispatchers.IO) { api.startDmConversation(username) }
+
+    suspend fun friends(): List<FriendItem> = withContext(Dispatchers.IO) { api.friends() }
+
+    suspend fun friendRequests(): List<FriendItem> =
+        withContext(Dispatchers.IO) { api.friendRequests() }
+
+    suspend fun sendFriendRequest(username: String): String =
+        withContext(Dispatchers.IO) { api.sendFriendRequest(username) }
+
+    suspend fun respondFriendRequest(friendshipId: Long, accept: Boolean) =
+        withContext(Dispatchers.IO) { api.respondFriendRequest(friendshipId, accept) }
+
+    suspend fun removeFriend(friendshipId: Long) =
+        withContext(Dispatchers.IO) { api.removeFriend(friendshipId) }
+
+    /** Fetches cloud For You recommendations when eligible, falling back to local genre taste picks. */
+    suspend fun forYouFeed(): ForYouFeed = withContext(Dispatchers.IO) {
+        val cloud = if (accountPrefs.current != null) {
+            runCatching { api.discoveryRecommendations() }.getOrNull()
+        } else {
+            null
+        }
+        if (cloud != null && cloud.items.isNotEmpty()) return@withContext cloud
+
+        // Taste-based local fallback from followed genres + popular catalog
+        val followed = store.followed()
+        val followedSlugs = followed.mapTo(HashSet()) { it.slug }
+        val topGenre = followed
+            .flatMap { it.genres }
+            .groupingBy { it.lowercase() }
+            .eachCount()
+            .maxByOrNull { it.value }
+            ?.key
+        val genres = runCatching { api.genres() }.getOrDefault(emptyList())
+        val matchedSlug = topGenre?.let { g -> genres.firstOrNull { it.name.equals(g, ignoreCase = true) }?.slug }
+        val candidates = runCatching {
+            api.browse(
+                offset = 0,
+                limit = 24,
+                filter = BrowseFilter(
+                    genres = if (matchedSlug != null) setOf(matchedSlug) else emptySet(),
+                    sort = "popular",
+                    order = "desc",
+                ),
+            ).items
+        }.getOrDefault(emptyList())
+            .filterNot { it.slug in followedSlugs }
+
+        ForYouFeed(
+            items = candidates,
+            isPersonalizedCloud = false,
+            requiresMythic = cloud?.requiresMythic ?: (accountPrefs.current?.hasPremium != true),
+        )
+    }
+
+    suspend fun submitChapterReport(
+        seriesId: Long,
+        chapterNumber: Double,
+        category: String,
+        details: String,
+    ) = withContext(Dispatchers.IO) {
+        val slug = store.series(seriesId)?.slug ?: error("Series not found")
+        api.submitChapterReport(slug, chapterNumber, category, details)
+    }
+
+    /** Checks today's daily token claim status and current wallet balance without claiming. */
+    suspend fun fetchDailyTokenStatus(): DailyTokenStatus = withContext(Dispatchers.IO) {
+        val claimed = api.dailyTokenClaimStatus()
+        val (balance, totalEarned) = runCatching { api.tokenBalance() }.getOrDefault(0 to 0)
+        DailyTokenStatus(
+            claimedToday = claimed,
+            balance = balance,
+            totalEarned = totalEarned,
+            justClaimed = false,
+        )
+    }
+
+    /** Checks status and claims today's free daily token if not yet claimed. */
+    suspend fun claimDailyTokenIfNeeded(): DailyTokenStatus = withContext(Dispatchers.IO) {
+        val alreadyClaimed = runCatching { api.dailyTokenClaimStatus() }.getOrDefault(false)
+        if (alreadyClaimed) {
+            val (balance, totalEarned) = runCatching { api.tokenBalance() }.getOrDefault(0 to 0)
+            return@withContext DailyTokenStatus(
+                claimedToday = true,
+                balance = balance,
+                totalEarned = totalEarned,
+                justClaimed = false,
+            )
+        }
+        val (claimed, newBalance) = api.claimDailyToken()
+        val (balance, totalEarned) = if (newBalance != null) {
+            newBalance to 0
+        } else {
+            runCatching { api.tokenBalance() }.getOrDefault(0 to 0)
+        }
+        DailyTokenStatus(
+            claimedToday = claimed,
+            balance = balance,
+            totalEarned = totalEarned,
+            justClaimed = claimed,
+        )
+    }
 
     // Reader --------------------------------------------------------------------------
 

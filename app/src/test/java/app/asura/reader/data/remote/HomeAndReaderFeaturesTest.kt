@@ -1,6 +1,9 @@
 package app.asura.reader.data.remote
 
 import app.asura.reader.data.local.ChapterRow
+import app.asura.reader.data.local.SeriesRow
+import app.asura.reader.data.work.DailyTokenPolicy
+import app.asura.reader.data.work.DynamicUpdatePlanner
 import app.asura.reader.data.work.NewChapterDetector
 import app.asura.reader.ui.reader.ChapterNeighbors
 import app.asura.reader.util.formatCompactCount
@@ -145,5 +148,215 @@ class HomeAndReaderFeaturesTest {
         assertEquals("fan@example.com", session.email)
         assertEquals("https://cdn/avatar.webp", session.avatarUrl)
         assertTrue(session.hasPremium)
+    }
+
+    @Test
+    fun parsesCommentsAndNestedReplies() {
+        val json = """
+            {
+              "data": [
+                {
+                  "id": 100,
+                  "content": "Peak chapter!",
+                  "created_at": "2026-12-15T10:00:00Z",
+                  "is_edited": true,
+                  "is_pinned": true,
+                  "upvotes": 42,
+                  "downvotes": 2,
+                  "user_vote": 1,
+                  "reply_count": 3,
+                  "user": {"id": 7, "username": "ReaderOne", "profile_picture_url": "https://cdn/u7.webp", "role": "user", "is_premium": true},
+                  "replies": [
+                    {
+                      "id": 101,
+                      "content": "Agreed!",
+                      "created_at": "2026-12-15T10:05:00Z",
+                      "is_edited": false,
+                      "is_pinned": false,
+                      "upvotes": 5,
+                      "downvotes": 0,
+                      "user_vote": null,
+                      "reply_count": 0,
+                      "user": {"id": 8, "username": "ReaderTwo", "profile_picture_url": "", "role": "user", "is_premium": false}
+                    }
+                  ]
+                }
+              ],
+              "meta": {"total": 25, "has_more": true}
+            }
+        """.trimIndent()
+
+        val page = AsuraClient.parseCommentsPage(json)
+        assertEquals(25, page.total)
+        assertTrue(page.hasMore)
+        assertEquals(1, page.items.size)
+        val top = page.items[0]
+        assertEquals(100L, top.id)
+        assertEquals("Peak chapter!", top.content)
+        assertTrue(top.isEdited)
+        assertTrue(top.isPinned)
+        assertEquals(1, top.userVote)
+        assertEquals(42, top.upvotes)
+        assertEquals(3, top.replyCount)
+        assertEquals("ReaderOne", top.user.username)
+        assertTrue(top.user.isPremium)
+        assertEquals(1, top.replies.size)
+        assertEquals("Agreed!", top.replies[0].content)
+        assertNull(top.replies[0].userVote)
+    }
+
+    @Test
+    fun dynamicUpdatePlannerSelectsCandidatesAndAdaptsCadence() {
+        val now = Instant.parse("2026-12-16T12:00:00Z")
+        val freshTime = now.minusSeconds(600).toEpochMilli()
+        val staleTime = now.minusSeconds(30 * 3600).toEpochMilli()
+
+        val unchanged = SeriesRow(1L, "unchanged", "Unchanged", "", "", "ongoing", "manhwa", "", "", emptyList(), 9.0, 10, true, 0L, freshTime)
+        val updated = SeriesRow(2L, "updated", "Updated", "", "", "ongoing", "manhwa", "", "", emptyList(), 9.0, 10, true, 0L, freshTime)
+        val unlocked = SeriesRow(3L, "unlocked", "Unlocked", "", "", "ongoing", "manhwa", "", "", emptyList(), 9.0, 10, true, 0L, freshTime)
+        val stale = SeriesRow(4L, "stale", "Stale", "", "", "completed", "manhwa", "", "", emptyList(), 9.0, 10, true, 0L, staleTime)
+
+        val chapters = mapOf(
+            1L to listOf(
+                ChapterRow(1L, 10.0, 10L, null, "2026-12-14T12:00:00Z", 10, false, 0, 0, null, null, null),
+                ChapterRow(1L, 9.0, 9L, null, "2026-12-07T12:00:00Z", 10, false, 0, 0, null, null, null),
+            ),
+            2L to listOf(
+                ChapterRow(2L, 10.0, 20L, null, "2026-12-09T12:00:00Z", 10, false, 0, 0, null, null, null),
+                ChapterRow(2L, 9.0, 19L, null, "2026-12-02T12:00:00Z", 10, false, 0, 0, null, null, null),
+            ),
+            3L to listOf(
+                ChapterRow(3L, 11.0, 31L, null, "2026-12-15T12:00:00Z", 10, true, 0, 0, null, null, null, earlyAccessUntil = "2026-12-16T11:00:00Z"),
+                ChapterRow(3L, 12.0, 32L, null, "2026-12-16T10:00:00Z", 10, true, 0, 0, null, null, null, earlyAccessUntil = "2026-12-16T16:00:00Z"),
+            ),
+        )
+        val feed = listOf(
+            SeriesSummary(1L, "unchanged", "Unchanged", "", "ongoing", "manhwa", 10, 9.0, lastChapterAt = "2026-12-14T12:00:00Z"),
+            SeriesSummary(2L, "updated", "Updated", "", "ongoing", "manhwa", 11, 9.0, lastChapterAt = "2026-12-16T11:55:00Z"),
+        )
+
+        val selectedIds = DynamicUpdatePlanner.selectCandidates(
+            followed = listOf(unchanged, updated, unlocked, stale),
+            chaptersBySeries = chapters,
+            latestFeed = feed,
+            now = now,
+        ).map { it.id }
+
+        // Unchanged is skipped; updated (count/time), unlocked (expired early-access), stale (>24h) are selected!
+        assertEquals(listOf(2L, 3L, 4L), selectedIds)
+
+        // Earliest future unlock is chapter 12 at 16:00Z (past 11:00Z is ignored)
+        assertEquals(
+            Instant.parse("2026-12-16T16:00:00Z"),
+            DynamicUpdatePlanner.nextUnlockInstant(chapters, now),
+        )
+
+        // Series 2 is on a 7-day cadence (Dec 2 -> Dec 9 -> due Dec 16 12:00Z = due right now -> 30m!)
+        assertEquals(30, DynamicUpdatePlanner.recommendedIntervalMinutes(listOf(updated), chapters, now))
+        // Series 1 was released Dec 14 on a 7-day cadence (next due Dec 21 -> not due yet -> 90m)
+        assertEquals(90, DynamicUpdatePlanner.recommendedIntervalMinutes(listOf(unchanged), chapters, now))
+        // Completed-only library -> 360m (6h)
+        assertEquals(360, DynamicUpdatePlanner.recommendedIntervalMinutes(listOf(stale), emptyMap(), now))
+    }
+
+    @Test
+    fun parsesPublicProfileHistoryAndConversations() {
+        val profileJson = """
+            {
+              "data": {
+                "id": 68336,
+                "username": "M_E_D",
+                "profile_picture_url": "https://cdn.asurascans.com/p.webp",
+                "banner_url": "https://cdn.asurascans.com/b.jpg",
+                "description": "Peak reader",
+                "role": "admin",
+                "has_premium": true,
+                "chapters_read": 10281,
+                "karma": 27581,
+                "season_karma": 10494,
+                "comment_count": 17,
+                "total_bookmarks": 42,
+                "created_at": "2024-07-22T15:22:22Z",
+                "achievements": ["chapters_10k", "veteran"],
+                "comments_visibility": "everyone",
+                "bookmarks_visibility": "friends_guild",
+                "activity_visibility": "only_me",
+                "can_see_comments": true,
+                "guild": {"name": "Asura Guild", "color": "#E5E7EB"}
+              }
+            }
+        """.trimIndent()
+        val profile = AsuraClient.parsePublicProfile(profileJson)
+        assertEquals("M_E_D", profile.username)
+        assertEquals(10281, profile.chaptersRead)
+        assertEquals("Asura Guild", profile.guildName)
+        assertEquals(listOf("chapters_10k", "veteran"), profile.achievements)
+        assertEquals("friends_guild", profile.bookmarksVisibility)
+
+        val historyJson = """
+            {
+              "data": [
+                {
+                  "id": 901,
+                  "series_id": 55,
+                  "series_slug": "myst-might-mayhem",
+                  "series_title": "Myst, Might, Mayhem",
+                  "series_cover": "https://cdn.asurascans.com/c.webp",
+                  "chapter_number": 128,
+                  "updated_at": "2026-12-16T04:00:00Z"
+                }
+              ]
+            }
+        """.trimIndent()
+        val history = AsuraClient.parseHistoryEntries(historyJson)
+        assertEquals(1, history.size)
+        assertEquals("myst-might-mayhem", history[0].slug)
+        assertEquals(128.0, history[0].chapterNumber, 0.001)
+
+        val convosJson = """
+            {
+              "conversations": [
+                {
+                  "id": 77,
+                  "other": {"username": "iconiq", "profile_picture_url": "https://cdn.asurascans.com/a.webp"},
+                  "last_message": "Did you read ch 128?",
+                  "unread": 2
+                }
+              ]
+            }
+        """.trimIndent()
+        val convos = AsuraClient.parseConversations(convosJson)
+        assertEquals(1, convos.size)
+        assertEquals("iconiq", convos[0].otherUsername)
+        assertEquals(2, convos[0].unread)
+    }
+
+    @Test
+    fun parsesDailyTokenEndpointsAndEnforcesUtcDayPolicy() {
+        assertEquals(3 to 14, AsuraClient.parseTokenBalance("""{"data":{"balance":3,"total_earned":14}}"""))
+        assertTrue(AsuraClient.parseDailyTokenClaimStatus("""{"data":{"claimed_today":true}}"""))
+        assertFalse(AsuraClient.parseDailyTokenClaimStatus("""{"data":{"claimed_today":false}}"""))
+
+        val (claimed, newBalance) = AsuraClient.parseDailyTokenClaimResult(
+            """{"data":{"claimed":true,"new_balance":4}}""",
+        )
+        assertTrue(claimed)
+        assertEquals(4, newBalance)
+
+        val today = DailyTokenPolicy.utcDayKey(Instant.parse("2026-12-16T05:00:00Z"))
+        val tomorrow = DailyTokenPolicy.utcDayKey(Instant.parse("2026-12-17T00:01:00Z"))
+        assertEquals("2026-12-16", today)
+        assertEquals("2026-12-17", tomorrow)
+
+        // Signed out -> never claim
+        assertFalse(DailyTokenPolicy.shouldAttemptClaim(signedIn = false, autoClaimEnabled = true, lastClaimUtcDay = "", todayUtcDay = today))
+        // Disabled -> skip unless forced
+        assertFalse(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = false, lastClaimUtcDay = "", todayUtcDay = today))
+        assertTrue(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = false, lastClaimUtcDay = "", todayUtcDay = today, force = true))
+        // Already claimed today -> skip unless forced
+        assertFalse(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = true, lastClaimUtcDay = today, todayUtcDay = today))
+        assertTrue(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = true, lastClaimUtcDay = today, todayUtcDay = today, force = true))
+        // Next UTC day rollover -> eligible automatically!
+        assertTrue(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = true, lastClaimUtcDay = today, todayUtcDay = tomorrow))
     }
 }

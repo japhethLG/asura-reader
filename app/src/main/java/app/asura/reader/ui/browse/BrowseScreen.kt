@@ -150,9 +150,7 @@ fun BrowseScreen(
         purpleHeader = true,
         showLogo = true,
         actions = {
-            IconButton(onClick = onOpenSettings) {
-                Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Color.White)
-            }
+            app.asura.reader.ui.account.AccountHeaderButton(onClick = onOpenSettings)
         },
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {

@@ -297,6 +297,15 @@ class SeriesViewModel(
         }
     }
 
+    fun rateSeries(rating: Int) {
+        val id = idState.value ?: return
+        viewModelScope.launch {
+            runCatching { repo.rateSeries(id, rating) }
+                .onSuccess { notice = "Rated $rating / 10." }
+                .onFailure { notice = it.message ?: "Could not save rating." }
+        }
+    }
+
     fun clearNotice() {
         notice = null
     }

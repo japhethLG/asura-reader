@@ -50,6 +50,13 @@ import app.asura.reader.data.Graph
 import app.asura.reader.data.remote.chapterKey
 import app.asura.reader.data.update.ReleaseInfo
 import app.asura.reader.data.update.Updates
+import app.asura.reader.data.work.ChapterChecker
+import app.asura.reader.data.work.DailyTokenClaimer
+import app.asura.reader.ui.account.AsuraAccountMenuDialog
+import app.asura.reader.ui.account.ForYouScreen
+import app.asura.reader.ui.account.HistoryScreen
+import app.asura.reader.ui.account.MessagesScreen
+import app.asura.reader.ui.account.ProfileScreen
 import app.asura.reader.ui.browse.BrowsePreset
 import app.asura.reader.ui.browse.BrowseScreen
 import app.asura.reader.ui.common.UpdateBanner
@@ -88,8 +95,14 @@ private object Routes {
     const val DOWNLOADS = "downloads"
     const val SETTINGS = "settings"
     const val LOGIN = "login"
+    const val PROFILE = "profile/{username}"
+    const val MESSAGES = "messages"
+    const val FOR_YOU = "for_you"
+    const val HISTORY = "history"
     const val SERIES = "series/{seriesId}?slug={slug}"
     const val READER = "reader/{seriesId}/{number}"
+
+    fun profile(username: String): String = "profile/${Uri.encode(username)}"
 
     fun series(id: Long, slug: String? = null): String =
         "series/$id?slug=${Uri.encode(slug.orEmpty())}"
@@ -125,7 +138,9 @@ fun AppNav() {
     var updateOffer by remember { mutableStateOf<ReleaseInfo?>(null) }
     var downloadProgress by remember { mutableStateOf<Float?>(null) }
     var showUpdatesDialog by remember { mutableStateOf(false) }
+    var showAccountMenu by remember { mutableStateOf(false) }
     var pendingBrowsePreset by remember { mutableStateOf<BrowsePreset?>(null) }
+    val appSnackbarHost = remember { androidx.compose.material3.SnackbarHostState() }
 
     LaunchedEffect(pendingDeepLink) {
         val link = pendingDeepLink ?: return@LaunchedEffect
@@ -141,11 +156,23 @@ fun AppNav() {
     // Debug builds skip automatic checks because a release APK installs beside them.
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME && !BuildConfig.DEBUG) {
+            if (event == Lifecycle.Event.ON_RESUME) {
                 scope.launch {
-                    val offer = Updates.check(context, Graph.updateHttp)
-                    if (offer != null) Updates.cancelNotification(context)
-                    updateOffer = offer
+                    ChapterChecker.checkOnResumeIfStale(context)
+                }
+                scope.launch {
+                    DailyTokenClaimer.syncSchedule(context)
+                    val claimed = DailyTokenClaimer.claimIfEligible(context, force = false, notifyIfClaimed = false)
+                    if (claimed?.justClaimed == true) {
+                        appSnackbarHost.showSnackbar("Daily token claimed! (+1 · Balance: ${claimed.balance} tokens)")
+                    }
+                }
+                if (!BuildConfig.DEBUG) {
+                    scope.launch {
+                        val offer = Updates.check(context, Graph.updateHttp)
+                        if (offer != null) Updates.cancelNotification(context)
+                        updateOffer = offer
+                    }
                 }
             }
         }
@@ -170,6 +197,7 @@ fun AppNav() {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = { androidx.compose.material3.SnackbarHost(appSnackbarHost) },
         bottomBar = {
             if (showTabs) {
                 Column {
@@ -233,7 +261,7 @@ fun AppNav() {
                     },
                     onSearch = { openBrowseWith(BrowsePreset(focusSearch = true)) },
                     onBrowsePopular = { openBrowseWith(BrowsePreset(sort = "popular")) },
-                    onOpenSettings = { nav.navigate(Routes.SETTINGS) },
+                    onOpenSettings = { showAccountMenu = true },
                     hasUpdate = updateOffer != null,
                 )
             }
@@ -243,7 +271,7 @@ fun AppNav() {
                     preset = pendingBrowsePreset,
                     onConsumePreset = { pendingBrowsePreset = null },
                     onOpen = { slug -> nav.navigate(Routes.series(0L, slug)) },
-                    onOpenSettings = { nav.navigate(Routes.SETTINGS) },
+                    onOpenSettings = { showAccountMenu = true },
                 )
             }
 
@@ -252,7 +280,7 @@ fun AppNav() {
                     onOpenSeries = { id -> nav.navigate(Routes.series(id)) },
                     onResumeChapter = { id, number -> nav.navigate(Routes.reader(id, number)) },
                     onBrowse = { nav.switchTab(Routes.BROWSE) },
-                    onOpenSettings = { nav.navigate(Routes.SETTINGS) },
+                    onOpenSettings = { showAccountMenu = true },
                     hasUpdate = updateOffer != null,
                 )
             }
@@ -261,7 +289,7 @@ fun AppNav() {
                 DownloadsScreen(
                     onOpenSeries = { id -> nav.navigate(Routes.series(id)) },
                     onBrowse = { nav.switchTab(Routes.BROWSE) },
-                    onOpenSettings = { nav.navigate(Routes.SETTINGS) },
+                    onOpenSettings = { showAccountMenu = true },
                 )
             }
 
@@ -269,6 +297,7 @@ fun AppNav() {
                 SettingsScreen(
                     onBack = { nav.popBackStack() },
                     onOpenLogin = { nav.navigate(Routes.LOGIN) },
+                    onOpenProfile = { username -> nav.navigate(Routes.profile(username)) },
                     onCheckAppUpdates = { showUpdatesDialog = true },
                     hasAppUpdate = updateOffer != null,
                 )
@@ -277,7 +306,53 @@ fun AppNav() {
             composable(Routes.LOGIN) {
                 LoginScreen(
                     onBack = { nav.popBackStack() },
-                    onSignedIn = { nav.popBackStack() },
+                    onSignedIn = {
+                        nav.popBackStack()
+                        scope.launch {
+                            DailyTokenClaimer.syncSchedule(context)
+                            val claimed = DailyTokenClaimer.claimIfEligible(context, force = false)
+                            if (claimed?.justClaimed == true) {
+                                appSnackbarHost.showSnackbar("Daily token claimed! (+1 · Balance: ${claimed.balance} tokens)")
+                            }
+                        }
+                    },
+                )
+            }
+
+            composable(
+                route = Routes.PROFILE,
+                arguments = listOf(navArgument("username") { type = NavType.StringType }),
+            ) { entry ->
+                val username = entry.arguments?.getString("username").orEmpty()
+                ProfileScreen(
+                    username = username,
+                    onBack = { nav.popBackStack() },
+                    onOpenSeries = { slug -> nav.navigate(Routes.series(0L, slug)) },
+                    onOpenSettings = { nav.navigate(Routes.SETTINGS) },
+                    onOpenMessages = { nav.navigate(Routes.MESSAGES) },
+                    onOpenLogin = { nav.navigate(Routes.LOGIN) },
+                )
+            }
+
+            composable(Routes.MESSAGES) {
+                MessagesScreen(
+                    onBack = { nav.popBackStack() },
+                    onOpenProfile = { u -> nav.navigate(Routes.profile(u)) },
+                )
+            }
+
+            composable(Routes.FOR_YOU) {
+                ForYouScreen(
+                    onBack = { nav.popBackStack() },
+                    onOpenSeries = { slug -> nav.navigate(Routes.series(0L, slug)) },
+                )
+            }
+
+            composable(Routes.HISTORY) {
+                HistoryScreen(
+                    onBack = { nav.popBackStack() },
+                    onOpenSeries = { slug -> nav.navigate(Routes.series(0L, slug)) },
+                    onResumeChapter = { id, number -> nav.navigate(Routes.reader(id, number)) },
                 )
             }
 
@@ -309,6 +384,7 @@ fun AppNav() {
                     onArtistClick = { artist ->
                         openBrowseWith(BrowsePreset(artist = artist))
                     },
+                    onOpenLogin = { nav.navigate(Routes.LOGIN) },
                 )
             }
 
@@ -335,9 +411,29 @@ fun AppNav() {
                     onOpenSeries = { recSlug ->
                         nav.navigate(Routes.series(0L, recSlug))
                     },
+                    onOpenLogin = { nav.navigate(Routes.LOGIN) },
                 )
             }
         }
+    }
+
+    if (showAccountMenu) {
+        AsuraAccountMenuDialog(
+            onDismiss = { showAccountMenu = false },
+            onOpenLogin = { nav.navigate(Routes.LOGIN) },
+            onOpenProfile = { username -> nav.navigate(Routes.profile(username)) },
+            onOpenMessages = { nav.navigate(Routes.MESSAGES) },
+            onOpenForYou = { nav.navigate(Routes.FOR_YOU) },
+            onOpenHistory = { nav.navigate(Routes.HISTORY) },
+            onOpenSettings = { nav.navigate(Routes.SETTINGS) },
+            onSignOut = {
+                scope.launch {
+                    Graph.repo.signOut()
+                    DailyTokenClaimer.clearLocalClaimState()
+                    DailyTokenClaimer.syncSchedule(context)
+                }
+            },
+        )
     }
 
     if (showUpdatesDialog) {

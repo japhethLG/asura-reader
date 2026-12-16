@@ -45,16 +45,23 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Comment
 import androidx.compose.material.icons.automirrored.filled.NavigateBefore
 import androidx.compose.material.icons.automirrored.filled.NavigateNext
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DownloadDone
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -114,10 +121,13 @@ import app.asura.reader.data.local.ReadingWidth
 import app.asura.reader.data.reader.Tile
 import app.asura.reader.data.reader.TileCache
 import app.asura.reader.data.reader.Tiles
+import app.asura.reader.data.remote.CommentTarget
 import app.asura.reader.data.remote.SeriesSummary
 import app.asura.reader.data.remote.chapterKey
 import app.asura.reader.data.remote.chapterLabel
 import app.asura.reader.ui.common.AsuraSegmentedTabs
+import app.asura.reader.ui.common.CommentsBottomSheet
+import app.asura.reader.ui.common.Cover
 import app.asura.reader.ui.common.TrendingSeriesCard
 import app.asura.reader.ui.common.appViewModel
 import app.asura.reader.ui.theme.AsuraAccent
@@ -154,6 +164,7 @@ fun ReaderScreen(
     onBack: () -> Unit,
     onNavigate: (Double) -> Unit,
     onOpenSeries: (String) -> Unit = {},
+    onOpenLogin: () -> Unit = {},
 ) {
     val viewModel: ReaderViewModel = appViewModel(key = "reader-$seriesId-$number") {
         ReaderViewModel(seriesId, number)
@@ -168,6 +179,16 @@ fun ReaderScreen(
     var showResumeToast by remember(number) { mutableStateOf(false) }
     var showChapterPicker by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var showCommentsSheet by remember { mutableStateOf(false) }
+    var showReportDialog by remember { mutableStateOf(false) }
+    var reportToast by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(reportToast) {
+        if (reportToast != null) {
+            delay(3_000)
+            reportToast = null
+        }
+    }
 
     // Zoom & horizontal pan state (only intercepts horizontal pan / pinch when zoomed)
     var zoomScale by remember(number) { mutableFloatStateOf(1f) }
@@ -435,9 +456,11 @@ fun ReaderScreen(
                                 previous = viewModel.previous,
                                 next = viewModel.next,
                                 recommended = viewModel.recommended,
+                                hasComments = viewModel.chapterId > 0L,
                                 onPrev = { viewModel.previous?.let { onNavigate(it.number) } },
                                 onNext = { viewModel.next?.let { if (!it.isPremium) onNavigate(it.number) } },
                                 onSeries = onBack,
+                                onOpenComments = { showCommentsSheet = true },
                                 onOpenRecommended = onOpenSeries,
                             )
                         }
@@ -501,107 +524,222 @@ fun ReaderScreen(
                     }
                 }
 
-                // Top & Bottom Chrome Overlays
+                // Top & Bottom Website-Matched Chrome Overlays
                 Box(modifier = Modifier.fillMaxSize()) {
+                    val overlayBg = Color(0xFF18181B).copy(alpha = 0.96f)
+                    val overlayButtonBg = Color(0xFF26252F)
+
                     AnimatedVisibility(
                         visible = chromeVisible,
                         enter = fadeIn() + slideInVertically { -it },
                         exit = fadeOut() + slideOutVertically { -it },
                         modifier = Modifier.align(Alignment.TopCenter),
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(AsuraSurface.copy(alpha = 0.94f))
-                                .statusBarsPadding()
-                                .padding(horizontal = 4.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                                .background(overlayBg)
+                                .statusBarsPadding(),
                         ) {
-                            IconButton(onClick = onBack) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = "Back",
-                                    tint = Color.White,
-                                )
-                            }
-                            Column(
+                            Row(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { showChapterPicker = true }
-                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(
-                                    text = viewModel.seriesTitle,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = buildString {
-                                            append(number.chapterLabel())
-                                            viewModel.chapterTitle?.takeIf { it.isNotBlank() }?.let {
-                                                append(" — ").append(it)
-                                            }
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = AsuraAccent,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
+                                // Website Home / Back rounded-square button
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(overlayButtonBg)
+                                        .clickable(onClick = onBack),
+                                    contentAlignment = Alignment.Center,
+                                ) {
                                     Icon(
-                                        imageVector = Icons.Default.ArrowDropDown,
-                                        contentDescription = "Select chapter",
-                                        tint = AsuraAccent,
-                                        modifier = Modifier.size(16.dp),
+                                        imageVector = Icons.Outlined.Home,
+                                        contentDescription = "Back to series",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(21.dp),
+                                    )
+                                }
+
+                                // Series cover thumbnail + stacked Series Title / Chapter label
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { showChapterPicker = true }
+                                        .padding(vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                                ) {
+                                    if (viewModel.seriesCover.isNotBlank()) {
+                                        Cover(
+                                            url = viewModel.seriesCover,
+                                            contentDescription = viewModel.seriesTitle,
+                                            modifier = Modifier
+                                                .size(width = 34.dp, height = 46.dp)
+                                                .clip(RoundedCornerShape(6.dp)),
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = viewModel.seriesTitle,
+                                            fontSize = 12.sp,
+                                            color = AsuraTextSubtle,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = buildString {
+                                                    append(number.chapterLabel())
+                                                    viewModel.chapterTitle?.takeIf { it.isNotBlank() }?.let {
+                                                        append(" — ").append(it)
+                                                    }
+                                                },
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            if (viewModel.offline) {
+                                                Text(
+                                                    text = "OFFLINE",
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = AsuraAccent,
+                                                    modifier = Modifier
+                                                        .background(AsuraPurple.copy(alpha = 0.25f), RoundedCornerShape(4.dp))
+                                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Website Warning / Report Issue button
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(overlayButtonBg)
+                                        .clickable { showReportDialog = true },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.WarningAmber,
+                                        contentDescription = "Report chapter issue",
+                                        tint = Color.White.copy(alpha = 0.9f),
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+
+                                // Website Comments pill button with live comment count
+                                if (viewModel.chapterId > 0L) {
+                                    Row(
+                                        modifier = Modifier
+                                            .height(40.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(overlayButtonBg)
+                                            .clickable { showCommentsSheet = true }
+                                            .padding(horizontal = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.ChatBubbleOutline,
+                                            contentDescription = "Chapter comments",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        viewModel.commentCount?.let { total ->
+                                            Text(
+                                                text = total.toString(),
+                                                color = AsuraTextMuted,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Reader Settings trigger
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(overlayButtonBg)
+                                        .clickable { showSettingsSheet = true },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Tune,
+                                        contentDescription = "Reader settings",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(19.dp),
                                     )
                                 }
                             }
-                            if (viewModel.offline) {
-                                Text(
-                                    text = "OFFLINE",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = AsuraAccent,
-                                    modifier = Modifier
-                                        .background(AsuraPurple.copy(alpha = 0.25f), RoundedCornerShape(4.dp))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                                )
-                            }
-                            IconButton(onClick = { showSettingsSheet = true }) {
-                                Icon(
-                                    Icons.Default.Tune,
-                                    contentDescription = "Reader settings",
-                                    tint = Color.White,
-                                )
-                            }
+                            HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
                         }
                     }
 
-                    // Return to top floating button (when scrolled down + chrome visible)
+                    // Website-matched purple circular Return-to-Top FAB
                     AnimatedVisibility(
-                        visible = chromeVisible && scrollFraction > 0.12f,
+                        visible = chromeVisible || scrollFraction > 0.08f,
                         enter = fadeIn(),
                         exit = fadeOut(),
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .navigationBarsPadding()
-                            .padding(end = 14.dp, bottom = 108.dp),
+                            .padding(end = 16.dp, bottom = if (chromeVisible) 108.dp else 22.dp),
                     ) {
                         SmallFloatingActionButton(
                             onClick = { scrollToPixel(0) },
-                            containerColor = AsuraSurface,
+                            containerColor = AsuraPurple,
                             contentColor = Color.White,
                             shape = CircleShape,
+                            modifier = Modifier.size(48.dp),
                         ) {
-                            Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Return to top")
+                            Icon(
+                                imageVector = Icons.Default.KeyboardArrowUp,
+                                contentDescription = "Return to top",
+                                modifier = Modifier.size(26.dp),
+                            )
                         }
                     }
 
+                    // Transient report feedback toast
+                    AnimatedVisibility(
+                        visible = reportToast != null,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(bottom = 112.dp),
+                    ) {
+                        Text(
+                            text = reportToast.orEmpty(),
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(AsuraSurface.copy(alpha = 0.95f))
+                                .border(1.dp, AsuraPurple.copy(alpha = 0.6f), RoundedCornerShape(20.dp))
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                        )
+                    }
+
+                    // Website-matched Bottom Overlay Bar (< Prev | ≡ Chapter X ⌄ | Next >)
                     AnimatedVisibility(
                         visible = chromeVisible,
                         enter = fadeIn() + slideInVertically { it },
@@ -611,21 +749,23 @@ fun ReaderScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(AsuraSurface.copy(alpha = 0.94f))
-                                .navigationBarsPadding()
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                .background(overlayBg)
+                                .navigationBarsPadding(),
                         ) {
-                            // Interactive chapter scrub bar
+                            HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
+                            // Compact interactive scrub bar
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, end = 12.dp, top = 4.dp),
                             ) {
                                 Slider(
                                     value = scrollFraction,
                                     onValueChange = { frac ->
                                         scrollToPixel((frac * maxScrollPx).toInt())
                                     },
-                                    modifier = Modifier.weight(1f).height(28.dp),
+                                    modifier = Modifier.weight(1f).height(24.dp),
                                     colors = SliderDefaults.colors(
                                         thumbColor = AsuraPurple,
                                         activeTrackColor = AsuraPurple,
@@ -636,48 +776,76 @@ fun ReaderScreen(
                                 Text(
                                     text = "${(scrollFraction * 100).toInt()}%",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = AsuraTextMuted,
+                                    color = AsuraTextSubtle,
                                     modifier = Modifier.width(34.dp),
                                     textAlign = TextAlign.End,
                                 )
                             }
 
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 val previous = viewModel.previous
-                                TextButton(
-                                    onClick = { previous?.let { onNavigate(it.number) } },
-                                    enabled = previous != null,
+                                val hasPrev = previous != null
+                                Row(
+                                    modifier = Modifier
+                                        .height(44.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (hasPrev) AsuraPurple else AsuraPurple.copy(alpha = 0.32f))
+                                        .clickable(enabled = hasPrev) { previous?.let { onNavigate(it.number) } }
+                                        .padding(horizontal = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    Icon(Icons.AutoMirrored.Filled.NavigateBefore, contentDescription = null)
-                                    Spacer(Modifier.width(2.dp))
-                                    Text("Prev")
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.NavigateBefore,
+                                        contentDescription = null,
+                                        tint = if (hasPrev) Color.White else Color.White.copy(alpha = 0.5f),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = "Prev",
+                                        color = if (hasPrev) Color.White else Color.White.copy(alpha = 0.5f),
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.sp,
+                                    )
                                 }
 
-                                // Chapter picker trigger pill
+                                // Center Chapter Dropdown Pill: ≡ Chapter 128 ⌄
                                 Row(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .padding(horizontal = 8.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(AsuraSurfaceHigh)
-                                        .border(1.dp, AsuraOutline, RoundedCornerShape(8.dp))
+                                        .height(44.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(overlayButtonBg)
+                                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
                                         .clickable { showChapterPicker = true }
-                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        .padding(horizontal = 12.dp),
                                     horizontalArrangement = Arrangement.Center,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text(
-                                        text = "Ch. ${number.chapterKey()}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = Color.White,
-                                        maxLines = 1,
-                                    )
                                     Icon(
-                                        Icons.Default.ArrowDropDown,
+                                        imageVector = Icons.Default.Menu,
+                                        contentDescription = null,
+                                        tint = AsuraTextMuted,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = number.chapterLabel(),
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardArrowDown,
                                         contentDescription = "Choose chapter",
                                         tint = AsuraTextMuted,
                                         modifier = Modifier.size(18.dp),
@@ -686,13 +854,28 @@ fun ReaderScreen(
 
                                 val next = viewModel.next
                                 val canGoNext = next != null && !next.isPremium
-                                TextButton(
-                                    onClick = { if (canGoNext) onNavigate(next.number) },
-                                    enabled = canGoNext,
+                                Row(
+                                    modifier = Modifier
+                                        .height(44.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (canGoNext) AsuraPurple else AsuraPurple.copy(alpha = 0.32f))
+                                        .clickable(enabled = canGoNext) { if (canGoNext) onNavigate(next.number) }
+                                        .padding(horizontal = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    Text("Next")
-                                    Spacer(Modifier.width(2.dp))
-                                    Icon(Icons.AutoMirrored.Filled.NavigateNext, contentDescription = null)
+                                    Text(
+                                        text = "Next",
+                                        color = if (canGoNext) Color.White else Color.White.copy(alpha = 0.5f),
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.sp,
+                                    )
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.NavigateNext,
+                                        contentDescription = null,
+                                        tint = if (canGoNext) Color.White else Color.White.copy(alpha = 0.5f),
+                                        modifier = Modifier.size(18.dp),
+                                    )
                                 }
                             }
                         }
@@ -723,6 +906,105 @@ fun ReaderScreen(
             onDismiss = { showSettingsSheet = false },
         )
     }
+
+    if (showCommentsSheet && viewModel.chapterId > 0L) {
+        CommentsBottomSheet(
+            title = "Ch. ${number.chapterKey()} Comments",
+            target = CommentTarget.Chapter(viewModel.chapterId),
+            onSignIn = onOpenLogin,
+            onDismiss = { showCommentsSheet = false },
+        )
+    }
+
+    if (showReportDialog) {
+        ReportChapterDialog(
+            chapterLabel = number.chapterLabel(),
+            onDismiss = { showReportDialog = false },
+            onSubmit = { category, details ->
+                showReportDialog = false
+                scope.launch {
+                    runCatching {
+                        app.asura.reader.data.Graph.repo.submitChapterReport(
+                            seriesId = seriesId,
+                            chapterNumber = number,
+                            category = category,
+                            details = details,
+                        )
+                    }.onSuccess {
+                        reportToast = "Report submitted. Thank you!"
+                    }.onFailure { err ->
+                        reportToast = err.message ?: "Sign in to submit chapter reports."
+                    }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ReportChapterDialog(
+    chapterLabel: String,
+    onDismiss: () -> Unit,
+    onSubmit: (category: String, details: String) -> Unit,
+) {
+    val categories = listOf(
+        "missing_pages" to "Missing or cut-off pages",
+        "broken_images" to "Broken or blurry images",
+        "wrong_chapter" to "Wrong chapter / out of order",
+        "translation" to "Translation or typesetting issue",
+        "other" to "Other issue",
+    )
+    var selected by remember { mutableStateOf(categories.first().first) }
+    var note by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = AsuraSurface,
+        title = { Text("Report $chapterLabel", color = Color.White, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                categories.forEach { (id, label) ->
+                    val active = selected == id
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (active) AsuraPurple.copy(alpha = 0.22f) else AsuraSurfaceHigh)
+                            .border(1.dp, if (active) AsuraPurple else AsuraOutline, RoundedCornerShape(8.dp))
+                            .clickable { selected = id }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (active) Color.White else AsuraTextMuted,
+                            fontSize = 13.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    placeholder = { Text("Optional details…", fontSize = 13.sp) },
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 3,
+                    shape = RoundedCornerShape(8.dp),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSubmit(selected, note) },
+                colors = ButtonDefaults.buttonColors(containerColor = AsuraPurple),
+            ) {
+                Text("Submit")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
 }
 
 @Composable
@@ -732,9 +1014,11 @@ private fun EndOfChapterFooter(
     previous: ChapterRow?,
     next: ChapterRow?,
     recommended: List<SeriesSummary>,
+    hasComments: Boolean,
     onPrev: () -> Unit,
     onNext: () -> Unit,
     onSeries: () -> Unit,
+    onOpenComments: () -> Unit,
     onOpenRecommended: (String) -> Unit,
 ) {
     Column(
@@ -844,6 +1128,19 @@ private fun EndOfChapterFooter(
                 shape = RoundedCornerShape(8.dp),
             ) {
                 Text("Series Page")
+            }
+        }
+
+        if (hasComments) {
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = onOpenComments,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp),
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Comment, contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Chapter Comments")
             }
         }
 

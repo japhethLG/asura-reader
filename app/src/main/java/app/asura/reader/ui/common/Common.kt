@@ -341,10 +341,12 @@ fun ScreenScaffold(
     titleContent: (@Composable () -> Unit)? = null,
     purpleHeader: Boolean = true,
     showLogo: Boolean = false,
+    snackbarHost: @Composable () -> Unit = {},
     content: @Composable (PaddingValues) -> Unit,
 ) {
     Scaffold(
         containerColor = AsuraBg,
+        snackbarHost = snackbarHost,
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(

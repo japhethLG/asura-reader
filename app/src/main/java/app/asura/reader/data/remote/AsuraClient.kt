@@ -17,11 +17,14 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 
 /**
@@ -32,6 +35,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 class AsuraClient(
     private val base: String = "https://asurascans.com",
     private val tokenProvider: () -> String? = { null },
+    private val tokenRefresher: () -> String? = { null },
 ) {
 
     private val json = Json {
@@ -308,27 +312,11 @@ class AsuraClient(
         }
     }
 
-    fun addBookmark(seriesId: Long): Boolean {
-        val token = tokenProvider() ?: return false
-        val request = Request.Builder()
-            .url("$base/api/bookmarks/$seriesId")
-            .post("".toRequestBody(JSON_MEDIA))
-            .header("User-Agent", BROWSER_USER_AGENT)
-            .header("Authorization", "Bearer $token")
-            .build()
-        return runCatching { http.newCall(request).execute().use { it.isSuccessful } }.getOrDefault(false)
-    }
+    fun addBookmark(seriesId: Long): Boolean =
+        runCatching { authedMutation("POST", "$base/api/bookmarks/$seriesId", "") }.isSuccess
 
-    fun removeBookmark(seriesId: Long): Boolean {
-        val token = tokenProvider() ?: return false
-        val request = Request.Builder()
-            .url("$base/api/bookmarks/$seriesId")
-            .delete()
-            .header("User-Agent", BROWSER_USER_AGENT)
-            .header("Authorization", "Bearer $token")
-            .build()
-        return runCatching { http.newCall(request).execute().use { it.isSuccessful } }.getOrDefault(false)
-    }
+    fun removeBookmark(seriesId: Long): Boolean =
+        runCatching { authedMutation("DELETE", "$base/api/bookmarks/$seriesId", null) }.isSuccess
 
     /** Returns map of series slug/id key -> highest chapter number read on the website. */
     fun readChapters(): Map<String, Double> {
@@ -346,21 +334,446 @@ class AsuraClient(
         return out
     }
 
+    /** Pushes a chapter read/view back to Asura Scans so cloud reading history stays in sync. */
+    fun recordChapterView(seriesId: Long, chapterId: Long): Boolean {
+        if (seriesId <= 0L || chapterId <= 0L) return false
+        val body = buildJsonObject {
+            put("chapter_id", chapterId)
+            put("series_id", seriesId)
+        }.toString()
+        return runCatching { authedMutation("POST", "$base/api/views/chapter", body) }.isSuccess
+    }
+
+    /** Submits a 1..10 series rating for the signed-in account. */
+    fun rateSeries(seriesId: Long, rating: Int): Double? {
+        val body = buildJsonObject {
+            put("id", seriesId)
+            put("rating", rating.coerceIn(1, 10))
+        }.toString()
+        val raw = authedMutation("POST", "$base/api/series/rate", body)
+        val root = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return null
+        val data = root.obj("data") ?: root
+        return data.number("rating").takeIf { it > 0.0 }
+    }
+
+    // Comments ------------------------------------------------------------------------
+
+    fun comments(
+        target: CommentTarget,
+        sort: String = "top",
+        offset: Int = 0,
+        limit: Int = 20,
+    ): CommentsPage {
+        val safeSort = when (sort) {
+            "top", "newest", "oldest" -> sort
+            else -> "top"
+        }
+        val url = "$base/api/${target.apiSegment}/${target.id}/comments?sort=$safeSort&limit=$limit&offset=$offset"
+        return parseCommentsPage(get(url))
+    }
+
+    fun commentReplies(commentId: Long): List<CommentItem> {
+        val raw = get("$base/api/comments/$commentId/replies")
+        val root = json.parseToJsonElement(raw)
+        val array = when (root) {
+            is JsonObject -> root.array("data").orEmpty()
+            is JsonArray -> root
+            else -> emptyList()
+        }
+        return array.mapNotNull { (it as? JsonObject)?.let(::parseCommentItem) }
+    }
+
+    fun postComment(target: CommentTarget, content: String, parentId: Long? = null): CommentItem {
+        val body = buildJsonObject {
+            put("content", content.trim())
+            if (parentId != null && parentId > 0L) put("parent_id", parentId)
+        }.toString()
+        val raw = authedMutation("POST", "$base/api/${target.apiSegment}/${target.id}/comments", body)
+        val root = json.parseToJsonElement(raw).jsonObject
+        val obj = root.obj("data") ?: root
+        return parseCommentItem(obj)
+    }
+
+    fun editComment(commentId: Long, content: String): CommentItem? {
+        val body = buildJsonObject { put("content", content.trim()) }.toString()
+        val raw = authedMutation("PUT", "$base/api/comments/$commentId", body)
+        val root = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return null
+        val obj = root.obj("data") ?: root
+        return if (obj.number("id").toLong() > 0L) parseCommentItem(obj) else null
+    }
+
+    fun deleteComment(commentId: Long) {
+        authedMutation("DELETE", "$base/api/comments/$commentId", null)
+    }
+
+    /** `vote`: 1 = upvote, -1 = downvote (sending current vote again toggles it off server-side). */
+    fun voteComment(commentId: Long, vote: Int) {
+        val body = buildJsonObject { put("vote", vote) }.toString()
+        authedMutation("POST", "$base/api/comments/$commentId/vote", body)
+    }
+
+    // Public Profile & Account Settings -----------------------------------------------
+
+    fun publicProfile(username: String): PublicProfile {
+        val enc = URLEncoder.encode(username.trim(), "UTF-8")
+        return parsePublicProfile(get("$base/api/users/$enc"))
+    }
+
+    fun userComments(username: String, limit: Int = 20, offset: Int = 0): List<UserCommentActivity> {
+        val enc = URLEncoder.encode(username.trim(), "UTF-8")
+        return parseUserComments(get("$base/api/users/$enc/comments?limit=$limit&offset=$offset"))
+    }
+
+    fun checkUsernameAvailable(username: String): Pair<Boolean, String?> {
+        val enc = URLEncoder.encode(username.trim(), "UTF-8")
+        val raw = get("$base/api/users/check-username?username=$enc")
+        val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+        val data = obj?.obj("data") ?: obj
+        val ok = data?.bool("available") == true
+        val reason = data?.string("reason")?.takeIf { it.isNotBlank() }
+        return ok to reason
+    }
+
+    /** Updates username and/or bio via PUT /api/me/profile (multipart/form-data). */
+    fun updateProfile(username: String? = null, description: String? = null): String? {
+        val multipart = MultipartBody.Builder().setType(MultipartBody.FORM).apply {
+            if (username != null) addFormDataPart("username", username.trim())
+            if (description != null) addFormDataPart("description", description)
+        }.build()
+        val raw = authedRequest("PUT", "$base/api/me/profile", multipart)
+        val root = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+        return (root?.obj("data") ?: root)?.string("username")?.takeIf { it.isNotBlank() }
+    }
+
+    fun updateProfileVisibility(section: String, visibility: String) {
+        val key = "${section}_visibility"
+        val body = buildJsonObject { put(key, visibility) }.toString()
+        authedMutation("PATCH", "$base/api/me/profile-visibility", body)
+    }
+
+    fun updatePassword(currentPassword: String, newPassword: String) {
+        val body = buildJsonObject {
+            put("current_password", currentPassword)
+            put("new_password", newPassword)
+        }.toString()
+        authedMutation("PUT", "$base/api/me/password", body)
+    }
+
+    fun changeEmail(newEmail: String, password: String) {
+        val body = buildJsonObject {
+            put("new_email", newEmail.trim().lowercase())
+            put("password", password)
+        }.toString()
+        authedMutation("POST", "$base/api/me/change-email", body)
+    }
+
+    fun fetchAccountSettings(username: String): AccountSettingsState {
+        val continueEnabled = runCatching {
+            val o = json.parseToJsonElement(get("$base/api/me/continue-reading/setting")).jsonObject
+            (o.obj("data") ?: o).bool("enabled")
+        }.getOrDefault(true)
+
+        val newSeriesNotif = runCatching {
+            val o = json.parseToJsonElement(get("$base/api/me/notification-settings")).jsonObject
+            (o.obj("data") ?: o).bool("new_series")
+        }.getOrDefault(true)
+
+        var tint = ""
+        var tintOptions = emptyList<String>()
+        runCatching {
+            val o = json.parseToJsonElement(get("$base/api/me/comment-tint")).jsonObject
+            val d = o.obj("data") ?: o
+            tint = d.string("tint").ifBlank { d.string("selected") }
+            tintOptions = d.array("options").orEmpty().mapNotNull { el ->
+                when (el) {
+                    is JsonPrimitive -> el.content.takeIf { it.isNotBlank() }
+                    is JsonObject -> el.string("id").ifBlank { el.string("value") }.takeIf { it.isNotBlank() }
+                    else -> null
+                }
+            }
+        }
+
+        var discordLinked = false
+        var discordName = ""
+        runCatching {
+            val o = json.parseToJsonElement(get("$base/api/me/discord-link")).jsonObject
+            val d = o.obj("data") ?: o
+            discordLinked = d.bool("linked")
+            discordName = d.string("discord_username").ifBlank { d.string("username") }
+        }
+
+        val blocked = runCatching {
+            val o = json.parseToJsonElement(get("$base/api/comments/blocks")).jsonObject
+            o.array("data").orEmpty().mapNotNull { el ->
+                val u = el as? JsonObject ?: return@mapNotNull null
+                BlockedUser(
+                    id = u.number("id").toLong().takeIf { it > 0L } ?: u.number("blocked_user_id").toLong(),
+                    username = u.string("username").ifBlank { u.string("blocked_username") },
+                    avatarUrl = u.string("profile_picture_url").ifBlank { u.string("profile_picture") },
+                )
+            }
+        }.getOrDefault(emptyList())
+
+        val tokens = runCatching {
+            val o = json.parseToJsonElement(get("$base/api/tokens/balance")).jsonObject
+            (o.obj("data") ?: o).number("balance").toInt()
+        }.getOrDefault(0)
+
+        val shards = runCatching {
+            val o = json.parseToJsonElement(get("$base/api/shards/balance")).jsonObject
+            (o.obj("data") ?: o).number("balance").toInt()
+        }.getOrDefault(0)
+
+        val profile = if (username.isNotBlank()) runCatching { publicProfile(username) }.getOrNull() else null
+
+        return AccountSettingsState(
+            continueReadingEnabled = continueEnabled,
+            newSeriesNotifications = newSeriesNotif,
+            commentTint = tint,
+            availableTints = tintOptions,
+            discordLinked = discordLinked,
+            discordUsername = discordName,
+            blockedUsers = blocked,
+            tokenBalance = tokens,
+            shardBalance = shards,
+            commentsVisibility = profile?.commentsVisibility ?: "everyone",
+            bookmarksVisibility = profile?.bookmarksVisibility ?: "everyone",
+            activityVisibility = profile?.activityVisibility ?: "everyone",
+        )
+    }
+
+    fun setContinueReadingEnabled(enabled: Boolean) {
+        val body = buildJsonObject { put("enabled", enabled) }.toString()
+        authedMutation("PATCH", "$base/api/me/continue-reading", body)
+    }
+
+    fun setNewSeriesNotifications(enabled: Boolean) {
+        val body = buildJsonObject { put("new_series", enabled) }.toString()
+        authedMutation("PATCH", "$base/api/me/notification-settings", body)
+    }
+
+    fun setCommentTint(tint: String) {
+        val body = buildJsonObject { put("tint", tint) }.toString()
+        authedMutation("PATCH", "$base/api/me/comment-tint", body)
+    }
+
+    fun generateDiscordLinkCode(): String {
+        val raw = authedMutation("POST", "$base/api/me/discord-link-code", "{}")
+        val o = json.parseToJsonElement(raw).jsonObject
+        val d = o.obj("data") ?: o
+        return d.string("code")
+    }
+
+    fun unlinkDiscord() {
+        authedMutation("DELETE", "$base/api/me/discord-link", null)
+    }
+
+    fun unblockCommentUser(userId: Long) {
+        authedMutation("DELETE", "$base/api/comments/blocks/$userId", null)
+    }
+
+    // History -------------------------------------------------------------------------
+
+    fun historyPage(limit: Int = 30, offset: Int = 0): List<HistoryEntry> {
+        val raw = get("$base/api/me/history?limit=$limit&offset=$offset")
+        return parseHistoryEntries(raw)
+    }
+
+    fun deleteHistoryEntry(id: Long) {
+        authedMutation("DELETE", "$base/api/me/history/$id", null)
+    }
+
+    // Messages & Friends --------------------------------------------------------------
+
+    fun unreadMessageCount(): Int = runCatching {
+        val raw = get("$base/api/me/messages/unread")
+        val o = json.parseToJsonElement(raw).jsonObject
+        val d = o.obj("data") ?: o
+        d.number("unread").toInt().takeIf { it > 0 } ?: d.number("count").toInt()
+    }.getOrDefault(0)
+
+    fun conversations(): List<ConversationSummary> {
+        val raw = get("$base/api/me/conversations")
+        return parseConversations(raw)
+    }
+
+    fun conversationMessages(conversationId: Long, myUsername: String): List<DirectMessage> {
+        val raw = get("$base/api/conversations/$conversationId/messages")
+        return parseDirectMessages(raw, myUsername)
+    }
+
+    fun markConversationRead(conversationId: Long) {
+        runCatching { authedMutation("POST", "$base/api/conversations/$conversationId/read", "{}") }
+    }
+
+    fun sendConversationMessage(conversationId: Long, text: String, myUsername: String): DirectMessage {
+        val body = buildJsonObject {
+            put("body", text.trim())
+            put("media_urls", JsonArray(emptyList()))
+        }.toString()
+        val raw = authedMutation("POST", "$base/api/conversations/$conversationId/messages", body)
+        val root = json.parseToJsonElement(raw).jsonObject
+        val msg = root.obj("message") ?: root.obj("data") ?: root
+        return parseSingleMessage(msg, myUsername)
+    }
+
+    fun deleteConversationMessage(conversationId: Long, messageId: Long) {
+        authedMutation("DELETE", "$base/api/conversations/$conversationId/messages/$messageId", null)
+    }
+
+    fun startDmConversation(username: String): Long {
+        val enc = URLEncoder.encode(username.trim(), "UTF-8")
+        val raw = authedMutation("POST", "$base/api/me/conversations/dm/$enc", "{}")
+        val o = json.parseToJsonElement(raw).jsonObject
+        return (o.obj("data") ?: o).number("conversation_id").toLong()
+    }
+
+    fun friends(): List<FriendItem> {
+        val raw = get("$base/api/me/friends")
+        return parseFriends(raw, defaultDirection = "friend")
+    }
+
+    fun friendRequests(): List<FriendItem> {
+        val raw = get("$base/api/me/friends/requests")
+        return parseFriendRequests(raw)
+    }
+
+    fun sendFriendRequest(username: String): String {
+        val enc = URLEncoder.encode(username.trim().removePrefix("@"), "UTF-8")
+        val raw = authedMutation("POST", "$base/api/users/$enc/friend", "{}")
+        val o = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+        return (o?.obj("data") ?: o)?.string("status").orEmpty()
+    }
+
+    fun respondFriendRequest(friendshipId: Long, accept: Boolean) {
+        val action = if (accept) "accept" else "decline"
+        authedMutation("POST", "$base/api/me/friends/$friendshipId/$action", "{}")
+    }
+
+    fun removeFriend(friendshipId: Long) {
+        authedMutation("DELETE", "$base/api/me/friends/$friendshipId", null)
+    }
+
+    // For You / Discovery & Site Reports ----------------------------------------------
+
+    fun discoveryRecommendations(): ForYouFeed {
+        val raw = runCatching { get("$base/api/me/discovery") }.getOrNull()
+            ?: return ForYouFeed(emptyList(), isPersonalizedCloud = false, requiresMythic = true)
+        val root = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+            ?: return ForYouFeed(emptyList(), isPersonalizedCloud = false, requiresMythic = true)
+        val data = root.obj("data") ?: root
+        val recs = (data.array("recommendations") ?: data.array("items") ?: data.array("series")).orEmpty()
+            .mapNotNull { el ->
+                val obj = el as? JsonObject ?: return@mapNotNull null
+                val target = obj.obj("series") ?: obj
+                val parsed = parseSummary(target)
+                parsed.takeIf { it.slug.isNotBlank() && it.title.isNotBlank() }
+            }
+        val locked = data.bool("requires_mythic") || data.bool("locked") || (recs.isEmpty() && root.string("error").contains("mythic", ignoreCase = true))
+        return ForYouFeed(
+            items = recs,
+            isPersonalizedCloud = recs.isNotEmpty(),
+            requiresMythic = locked,
+        )
+    }
+
+    fun submitChapterReport(
+        seriesSlug: String,
+        chapterNumber: Double,
+        category: String,
+        details: String,
+    ) {
+        val pageUrl = "$base/comics/$seriesSlug/chapter/${chapterNumber.chapterKey()}"
+        val form = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("category", category)
+            .addFormDataPart("description", details.trim())
+            .addFormDataPart("page_url", pageUrl)
+            .build()
+        authedRequest("POST", "$base/api/reports/site", form)
+    }
+
+    // Daily Free Tokens ---------------------------------------------------------------
+
+    /** Returns `(balance, totalEarned)` from GET /api/tokens/balance. */
+    fun tokenBalance(): Pair<Int, Int> = parseTokenBalance(get("$base/api/tokens/balance"))
+
+    /** Returns `true` if today's free daily token has already been claimed. */
+    fun dailyTokenClaimStatus(): Boolean = parseDailyTokenClaimStatus(get("$base/api/tokens/claim-status"))
+
+    /** Claims today's free daily token via POST /api/tokens/claim. Returns `(claimed, newBalance)`. */
+    fun claimDailyToken(): Pair<Boolean, Int?> =
+        parseDailyTokenClaimResult(authedMutation("POST", "$base/api/tokens/claim", "{}"))
+
     // Plumbing ------------------------------------------------------------------------
 
+    private fun authedMutation(method: String, url: String, jsonBody: String?): String {
+        val reqBody = jsonBody?.toRequestBody(JSON_MEDIA)
+        return authedRequest(method, url, reqBody)
+    }
+
+    private fun authedRequest(method: String, url: String, body: RequestBody?): String {
+        val initialToken = tokenProvider() ?: throw IOException("Sign in to perform this action.")
+        var responseText = executeMutation(method, url, body, initialToken)
+        if (responseText == null) {
+            val refreshed = tokenRefresher() ?: throw IOException("Session expired. Please sign in again.")
+            responseText = executeMutation(method, url, body, refreshed)
+                ?: throw IOException("Session expired. Please sign in again.")
+        }
+        return responseText
+    }
+
+    /** Returns null strictly on HTTP 401 so caller can refresh and retry once. */
+    private fun executeMutation(method: String, url: String, body: RequestBody?, token: String): String? {
+        val builder = Request.Builder()
+            .url(url)
+            .header("User-Agent", BROWSER_USER_AGENT)
+            .header("Accept", "application/json")
+            .header("Authorization", "Bearer $token")
+            .header("Cookie", "access_token=$token")
+        when (method) {
+            "POST" -> builder.post(body ?: "".toRequestBody(JSON_MEDIA))
+            "PUT" -> builder.put(body ?: "".toRequestBody(JSON_MEDIA))
+            "PATCH" -> builder.patch(body ?: "".toRequestBody(JSON_MEDIA))
+            "DELETE" -> if (body != null) builder.delete(body) else builder.delete()
+            else -> builder.method(method, body)
+        }
+        http.newCall(builder.build()).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            if (response.code == 401) return null
+            if (!response.isSuccessful) {
+                val errMsg = runCatching {
+                    json.parseToJsonElement(text).jsonObject.string("error")
+                }.getOrDefault("").ifBlank { "HTTP ${response.code}" }
+                throw IOException(errMsg)
+            }
+            return text
+        }
+    }
+
     private fun get(url: String): String {
+        val initialToken = tokenProvider()?.takeIf { it.isNotBlank() }
+        val first = executeGet(url, initialToken)
+        if (first != null) return first
+        // HTTP 401 while signed in -> refresh access token and retry once.
+        val refreshed = tokenRefresher()?.takeIf { it.isNotBlank() }
+        return executeGet(url, refreshed)
+            ?: throw IOException("HTTP 401 for $url")
+    }
+
+    private fun executeGet(url: String, token: String?): String? {
         val builder = Request.Builder()
             .url(url)
             .header("User-Agent", BROWSER_USER_AGENT)
             .header("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
             .header("Accept-Language", "en-US,en;q=0.9")
 
-        tokenProvider()?.takeIf { it.isNotBlank() }?.let { token ->
+        if (!token.isNullOrBlank()) {
             builder.header("Authorization", "Bearer $token")
             builder.header("Cookie", "access_token=$token")
         }
 
         http.newCall(builder.build()).execute().use { response ->
+            if (response.code == 401 && !token.isNullOrBlank()) return null
             if (!response.isSuccessful) throw IOException("HTTP ${response.code} for $url")
             return response.body?.string() ?: throw IOException("Empty response for $url")
         }
@@ -378,6 +791,43 @@ class AsuraClient(
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val BANNER_REGEX = Regex("https://cdn\\.asurascans\\.com/asura-images/banners/[^\"'\\s>]+")
         private val companionJson = Json { ignoreUnknownKeys = true; isLenient = true }
+
+        fun parseCommentsPage(rawJson: String): CommentsPage {
+            val root = companionJson.parseToJsonElement(rawJson).jsonObject
+            val items = root.array("data").orEmpty()
+                .mapNotNull { (it as? JsonObject)?.let(::parseCommentItem) }
+            val meta = root.obj("meta")
+            val total = meta?.number("total")?.toInt() ?: items.size
+            val hasMore = meta?.bool("has_more") ?: false
+            return CommentsPage(items = items, total = total, hasMore = hasMore)
+        }
+
+        fun parseCommentItem(obj: JsonObject): CommentItem {
+            val userObj = obj.obj("user") ?: JsonObject(emptyMap())
+            val user = CommentUser(
+                id = userObj.number("id").toLong(),
+                username = userObj.string("username").ifBlank { "Reader" },
+                avatarUrl = userObj.string("profile_picture_url").ifBlank { userObj.string("profile_picture") },
+                role = userObj.string("role"),
+                isPremium = userObj.bool("is_premium"),
+            )
+            val vote = (obj["user_vote"] as? JsonPrimitive)?.intOrNull?.takeIf { it == 1 || it == -1 }
+            val replies = obj.array("replies").orEmpty()
+                .mapNotNull { (it as? JsonObject)?.let(::parseCommentItem) }
+            return CommentItem(
+                id = obj.number("id").toLong(),
+                content = obj.string("content"),
+                createdAt = obj.string("created_at").takeIf { it.isNotBlank() },
+                isEdited = obj.bool("is_edited"),
+                isPinned = obj.bool("is_pinned"),
+                upvotes = obj.number("upvotes").toInt(),
+                downvotes = obj.number("downvotes").toInt(),
+                userVote = vote,
+                replyCount = maxOf(obj.number("reply_count").toInt(), replies.size),
+                user = user,
+                replies = replies,
+            )
+        }
 
         fun parseAuthRefresh(rawJson: String, fallbackRefresh: String = ""): AccountSession {
             val root = companionJson.parseToJsonElement(rawJson).jsonObject
@@ -518,5 +968,195 @@ class AsuraClient(
             isPremium = obj.bool("is_premium"),
             earlyAccessUntil = obj.string("early_access_until").takeIf { it.isNotBlank() },
         )
+
+        fun parsePublicProfile(rawJson: String): PublicProfile {
+            val root = companionJson.parseToJsonElement(rawJson).jsonObject
+            val d = root.obj("data") ?: root
+            val guild = d.obj("guild")
+            val achievements = d.array("achievements").orEmpty().mapNotNull {
+                (it as? JsonPrimitive)?.content?.takeIf { s -> s.isNotBlank() }
+            }
+            val bookmarks = d.array("bookmarks").orEmpty().mapNotNull { el ->
+                val obj = el as? JsonObject ?: return@mapNotNull null
+                val s = parseSummary(obj.obj("series") ?: obj)
+                s.takeIf { it.slug.isNotBlank() }
+            }
+            return PublicProfile(
+                id = d.number("id").toLong(),
+                username = d.string("username"),
+                avatarUrl = d.string("profile_picture_url").ifBlank { d.string("profile_picture") },
+                bannerUrl = d.string("banner_url"),
+                description = d.string("description"),
+                role = d.string("role"),
+                hasPremium = d.bool("has_premium"),
+                chaptersRead = d.number("chapters_read").toInt(),
+                karma = d.number("karma").toInt(),
+                seasonKarma = d.number("season_karma").toInt(),
+                commentCount = d.number("comment_count").toInt(),
+                totalBookmarks = d.number("total_bookmarks").toInt(),
+                createdAt = d.string("created_at").takeIf { it.isNotBlank() },
+                achievements = achievements,
+                guildName = guild?.string("name")?.takeIf { it.isNotBlank() },
+                guildColor = guild?.string("color")?.takeIf { it.isNotBlank() },
+                commentsVisibility = d.string("comments_visibility").ifBlank { "everyone" },
+                bookmarksVisibility = d.string("bookmarks_visibility").ifBlank { "everyone" },
+                activityVisibility = d.string("activity_visibility").ifBlank { "everyone" },
+                canSeeBookmarks = d.bool("can_see_bookmarks"),
+                canSeeComments = d.bool("can_see_comments"),
+                isOwnProfile = d.bool("is_own_profile"),
+                bookmarks = bookmarks,
+            )
+        }
+
+        fun parseUserComments(rawJson: String): List<UserCommentActivity> {
+            val root = companionJson.parseToJsonElement(rawJson).jsonObject
+            val dataObj = root.obj("data")
+            val list = dataObj?.array("comments") ?: root.array("data") ?: root.array("comments") ?: emptyList()
+            return list.mapNotNull { el ->
+                val obj = el as? JsonObject ?: return@mapNotNull null
+                UserCommentActivity(
+                    id = obj.number("id").toLong(),
+                    body = obj.string("body").ifBlank { obj.string("content") },
+                    createdAt = obj.string("created_at").takeIf { it.isNotBlank() },
+                    upvotes = obj.number("upvotes").toInt(),
+                    downvotes = obj.number("downvotes").toInt(),
+                    replyCount = obj.number("reply_count").toInt(),
+                    seriesSlug = obj.string("series_slug"),
+                    seriesTitle = obj.string("series_title"),
+                    seriesCover = obj.string("series_cover"),
+                    chapterNumber = obj.string("chapter_number").takeIf { it.isNotBlank() },
+                )
+            }
+        }
+
+        fun parseHistoryEntries(rawJson: String): List<HistoryEntry> {
+            val root = companionJson.parseToJsonElement(rawJson).jsonObject
+            val list = root.array("data").orEmpty()
+            return list.mapNotNull { el ->
+                val obj = el as? JsonObject ?: return@mapNotNull null
+                if (obj.string("content_type").equals("novel", ignoreCase = true)) return@mapNotNull null
+                val seriesObj = obj.obj("series")
+                val rawSlug = seriesObj?.string("slug").orEmpty().ifBlank { obj.string("series_slug") }.ifBlank { obj.string("slug") }
+                val publicUrl = seriesObj?.string("public_url").orEmpty().ifBlank { obj.string("public_url") }
+                val slug = publicUrl.substringAfterLast('/').ifBlank { rawSlug }
+                val title = seriesObj?.string("title").orEmpty().ifBlank { obj.string("series_title") }.ifBlank { obj.string("title") }.ifBlank { slug }
+                val cover = seriesObj?.string("cover").orEmpty()
+                    .ifBlank { seriesObj?.string("cover_url").orEmpty() }
+                    .ifBlank { obj.string("series_cover") }
+                    .ifBlank { obj.string("cover") }
+                val chapNum = obj.number("chapter_number").takeIf { it > 0.0 }
+                    ?: obj.obj("chapter")?.number("number")?.takeIf { it > 0.0 }
+                    ?: obj.number("last_chapter_number")
+                HistoryEntry(
+                    id = obj.number("id").toLong(),
+                    seriesId = seriesObj?.number("id")?.toLong()?.takeIf { it > 0L } ?: obj.number("series_id").toLong(),
+                    slug = slug,
+                    title = title,
+                    cover = cover,
+                    chapterNumber = chapNum,
+                    chapterTitle = obj.string("chapter_title").takeIf { it.isNotBlank() },
+                    readAt = obj.string("updated_at").ifBlank { obj.string("read_at") }.ifBlank { obj.string("created_at") }.takeIf { it.isNotBlank() },
+                    fromCloud = true,
+                )
+            }
+        }
+
+        fun parseConversations(rawJson: String): List<ConversationSummary> {
+            val root = companionJson.parseToJsonElement(rawJson).jsonObject
+            val arr = root.array("conversations") ?: root.obj("data")?.array("conversations") ?: root.array("data") ?: emptyList()
+            return arr.mapNotNull { el ->
+                val obj = el as? JsonObject ?: return@mapNotNull null
+                val other = obj.obj("other") ?: obj.obj("other_user")
+                val otherName = other?.string("username").orEmpty().ifBlank { obj.string("title") }
+                ConversationSummary(
+                    id = obj.number("id").toLong(),
+                    title = obj.string("title").ifBlank { otherName },
+                    otherUsername = otherName,
+                    otherAvatar = other?.string("profile_picture_url").orEmpty()
+                        .ifBlank { other?.string("profile_picture").orEmpty() }
+                        .ifBlank { obj.string("avatar_url") },
+                    lastMessage = obj.string("last_message").ifBlank { obj.obj("last_message")?.string("body").orEmpty() },
+                    lastMessageAt = obj.string("last_message_at").ifBlank { obj.string("updated_at") }.takeIf { it.isNotBlank() },
+                    unread = obj.number("unread").toInt(),
+                )
+            }
+        }
+
+        fun parseDirectMessages(rawJson: String, myUsername: String): List<DirectMessage> {
+            val root = companionJson.parseToJsonElement(rawJson).jsonObject
+            val arr = root.array("messages") ?: root.obj("data")?.array("messages") ?: root.array("data") ?: emptyList()
+            return arr.mapNotNull { (it as? JsonObject)?.let { o -> parseSingleMessage(o, myUsername) } }
+                .reversed()
+        }
+
+        fun parseSingleMessage(obj: JsonObject, myUsername: String): DirectMessage {
+            val sender = obj.obj("sender") ?: obj.obj("user")
+            val username = sender?.string("username").orEmpty().ifBlank { obj.string("sender_username") }
+            val mine = obj.bool("mine") || (myUsername.isNotBlank() && username.equals(myUsername, ignoreCase = true))
+            return DirectMessage(
+                id = obj.number("id").toLong(),
+                senderUsername = username.ifBlank { "Reader" },
+                senderAvatar = sender?.string("profile_picture_url").orEmpty().ifBlank { sender?.string("profile_picture").orEmpty() },
+                body = obj.string("body").ifBlank { obj.string("content") },
+                createdAt = obj.string("created_at").takeIf { it.isNotBlank() },
+                mine = mine,
+            )
+        }
+
+        fun parseFriends(rawJson: String, defaultDirection: String): List<FriendItem> {
+            val root = companionJson.parseToJsonElement(rawJson).jsonObject
+            val arr = root.array("friends") ?: root.obj("data")?.array("friends") ?: root.array("data") ?: emptyList()
+            return arr.mapNotNull { el ->
+                val obj = el as? JsonObject ?: return@mapNotNull null
+                val u = obj.obj("user") ?: obj
+                FriendItem(
+                    friendshipId = obj.number("friendship_id").toLong().takeIf { it > 0L } ?: obj.number("id").toLong(),
+                    username = u.string("username"),
+                    avatarUrl = u.string("profile_picture_url").ifBlank { u.string("profile_picture") },
+                    role = u.string("role"),
+                    direction = defaultDirection,
+                )
+            }
+        }
+
+        fun parseFriendRequests(rawJson: String): List<FriendItem> {
+            val root = companionJson.parseToJsonElement(rawJson).jsonObject
+            val arr = root.array("requests") ?: root.obj("data")?.array("requests") ?: root.array("data") ?: emptyList()
+            return arr.mapNotNull { el ->
+                val obj = el as? JsonObject ?: return@mapNotNull null
+                val u = obj.obj("user") ?: obj.obj("sender") ?: obj
+                val dir = obj.string("direction").ifBlank {
+                    if (obj.bool("outgoing") || obj.bool("is_outgoing")) "sent" else "incoming"
+                }
+                FriendItem(
+                    friendshipId = obj.number("friendship_id").toLong().takeIf { it > 0L } ?: obj.number("id").toLong(),
+                    username = u.string("username"),
+                    avatarUrl = u.string("profile_picture_url").ifBlank { u.string("profile_picture") },
+                    role = u.string("role"),
+                    direction = dir,
+                )
+            }
+        }
+
+        fun parseTokenBalance(rawJson: String): Pair<Int, Int> {
+            val root = companionJson.parseToJsonElement(rawJson).jsonObject
+            val d = root.obj("data") ?: root
+            return d.number("balance").toInt() to d.number("total_earned").toInt()
+        }
+
+        fun parseDailyTokenClaimStatus(rawJson: String): Boolean {
+            val root = companionJson.parseToJsonElement(rawJson).jsonObject
+            val d = root.obj("data") ?: root
+            return d.bool("claimed_today")
+        }
+
+        fun parseDailyTokenClaimResult(rawJson: String): Pair<Boolean, Int?> {
+            val root = companionJson.parseToJsonElement(rawJson).jsonObject
+            val d = root.obj("data") ?: root
+            val claimed = d.bool("claimed") || d.bool("claimed_today") || root.string("error").isBlank()
+            val newBal = (d["new_balance"] as? JsonPrimitive)?.intOrNull
+                ?: (d["balance"] as? JsonPrimitive)?.intOrNull
+            return claimed to newBal
+        }
     }
 }

@@ -108,13 +108,10 @@ fun LibraryScreen(
                     Icon(Icons.Default.Refresh, contentDescription = "Check for new chapters", tint = Color.White)
                 }
             }
-            IconButton(onClick = onOpenSettings) {
-                Icon(
-                    imageVector = Icons.Default.Settings,
-                    contentDescription = "Settings",
-                    tint = if (hasUpdate) app.asura.reader.ui.theme.AsuraGold else Color.White.copy(alpha = 0.92f),
-                )
-            }
+            app.asura.reader.ui.account.AccountHeaderButton(
+                onClick = onOpenSettings,
+                hasUpdate = hasUpdate,
+            )
         },
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {

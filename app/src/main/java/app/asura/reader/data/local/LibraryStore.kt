@@ -399,6 +399,41 @@ class LibraryStore(context: Context) {
             }
     }
 
+    fun deleteProgress(seriesId: Long) {
+        write.delete("progress", "series_id = ?", arrayOf(seriesId.toString()))
+        bump()
+    }
+
+    /** Locally recorded reading history ordered most-recent first. */
+    fun localReadingHistory(limit: Int = 60): List<app.asura.reader.data.remote.HistoryEntry> {
+        val sql = """
+            SELECT s.id, s.slug, s.title, s.cover, p.chapter, p.updated_at,
+                   (SELECT c.title FROM chapters c WHERE c.series_id = s.id AND c.number = p.chapter LIMIT 1) AS ch_title
+            FROM progress p
+            JOIN series s ON s.id = p.series_id
+            ORDER BY p.updated_at DESC
+            LIMIT ?
+        """.trimIndent()
+        read.rawQuery(sql, arrayOf(limit.toString())).use { cursor ->
+            val out = ArrayList<app.asura.reader.data.remote.HistoryEntry>(cursor.count)
+            while (cursor.moveToNext()) {
+                out += app.asura.reader.data.remote.HistoryEntry(
+                    id = cursor.getLong(0),
+                    seriesId = cursor.getLong(0),
+                    slug = cursor.getString(1),
+                    title = cursor.getString(2),
+                    cover = cursor.getString(3),
+                    chapterNumber = cursor.getDouble(4),
+                    chapterTitle = if (cursor.isNull(6)) null else cursor.getString(6),
+                    readAt = null,
+                    readAtMillis = cursor.getLong(5),
+                    fromCloud = false,
+                )
+            }
+            return out
+        }
+    }
+
     // Aggregates ----------------------------------------------------------------------
 
     fun libraryItems(): List<LibraryItem> {

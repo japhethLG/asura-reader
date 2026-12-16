@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 data class AppSettings(
     val checkNewChapters: Boolean = true,
+    val smartSchedule: Boolean = true,
     val checkIntervalHours: Int = 3,
     val checkWifiOnly: Boolean = false,
     val autoDownloadEnabled: Boolean = false,
@@ -15,6 +16,13 @@ data class AppSettings(
     val notifyNewChapters: Boolean = true,
     val notifyDownloads: Boolean = true,
     val lastChapterCheckAt: Long = 0L,
+    val nextAdaptiveMinutes: Int = 90,
+    val nextUnlockCheckAt: Long = 0L,
+    val autoClaimDailyToken: Boolean = true,
+    val notifyDailyToken: Boolean = true,
+    val lastTokenClaimUtcDay: String = "",
+    val lastTokenClaimAt: Long = 0L,
+    val lastKnownTokenBalance: Int = -1,
 )
 
 class AppPrefs(context: Context) {
@@ -27,6 +35,7 @@ class AppPrefs(context: Context) {
 
     private fun read(): AppSettings = AppSettings(
         checkNewChapters = prefs.getBoolean(KEY_CHECK_NEW, true),
+        smartSchedule = prefs.getBoolean(KEY_SMART_SCHEDULE, true),
         checkIntervalHours = prefs.getInt(KEY_CHECK_INTERVAL, 3).coerceIn(1, 24),
         checkWifiOnly = prefs.getBoolean(KEY_CHECK_WIFI_ONLY, false),
         autoDownloadEnabled = prefs.getBoolean(KEY_AUTO_DL_ENABLED, false),
@@ -35,6 +44,13 @@ class AppPrefs(context: Context) {
         notifyNewChapters = prefs.getBoolean(KEY_NOTIFY_NEW, true),
         notifyDownloads = prefs.getBoolean(KEY_NOTIFY_DOWNLOADS, true),
         lastChapterCheckAt = prefs.getLong(KEY_LAST_CHECK_AT, 0L),
+        nextAdaptiveMinutes = prefs.getInt(KEY_NEXT_ADAPTIVE_MIN, 90),
+        nextUnlockCheckAt = prefs.getLong(KEY_NEXT_UNLOCK_AT, 0L),
+        autoClaimDailyToken = prefs.getBoolean(KEY_AUTO_CLAIM_TOKEN, true),
+        notifyDailyToken = prefs.getBoolean(KEY_NOTIFY_DAILY_TOKEN, true),
+        lastTokenClaimUtcDay = prefs.getString(KEY_LAST_TOKEN_CLAIM_DAY, "").orEmpty(),
+        lastTokenClaimAt = prefs.getLong(KEY_LAST_TOKEN_CLAIM_AT, 0L),
+        lastKnownTokenBalance = prefs.getInt(KEY_LAST_TOKEN_BALANCE, -1),
     )
 
     fun update(transform: (AppSettings) -> AppSettings) {
@@ -42,6 +58,7 @@ class AppPrefs(context: Context) {
         _settings.value = next
         prefs.edit()
             .putBoolean(KEY_CHECK_NEW, next.checkNewChapters)
+            .putBoolean(KEY_SMART_SCHEDULE, next.smartSchedule)
             .putInt(KEY_CHECK_INTERVAL, next.checkIntervalHours)
             .putBoolean(KEY_CHECK_WIFI_ONLY, next.checkWifiOnly)
             .putBoolean(KEY_AUTO_DL_ENABLED, next.autoDownloadEnabled)
@@ -50,6 +67,13 @@ class AppPrefs(context: Context) {
             .putBoolean(KEY_NOTIFY_NEW, next.notifyNewChapters)
             .putBoolean(KEY_NOTIFY_DOWNLOADS, next.notifyDownloads)
             .putLong(KEY_LAST_CHECK_AT, next.lastChapterCheckAt)
+            .putInt(KEY_NEXT_ADAPTIVE_MIN, next.nextAdaptiveMinutes)
+            .putLong(KEY_NEXT_UNLOCK_AT, next.nextUnlockCheckAt)
+            .putBoolean(KEY_AUTO_CLAIM_TOKEN, next.autoClaimDailyToken)
+            .putBoolean(KEY_NOTIFY_DAILY_TOKEN, next.notifyDailyToken)
+            .putString(KEY_LAST_TOKEN_CLAIM_DAY, next.lastTokenClaimUtcDay)
+            .putLong(KEY_LAST_TOKEN_CLAIM_AT, next.lastTokenClaimAt)
+            .putInt(KEY_LAST_TOKEN_BALANCE, next.lastKnownTokenBalance)
             .apply()
     }
 
@@ -57,6 +81,7 @@ class AppPrefs(context: Context) {
         val CHECK_INTERVALS = listOf(1, 3, 6, 12, 24)
 
         private const val KEY_CHECK_NEW = "check_new_chapters"
+        private const val KEY_SMART_SCHEDULE = "smart_schedule"
         private const val KEY_CHECK_INTERVAL = "check_interval_hours"
         private const val KEY_CHECK_WIFI_ONLY = "check_wifi_only"
         private const val KEY_AUTO_DL_ENABLED = "auto_download_enabled"
@@ -65,5 +90,12 @@ class AppPrefs(context: Context) {
         private const val KEY_NOTIFY_NEW = "notify_new_chapters"
         private const val KEY_NOTIFY_DOWNLOADS = "notify_downloads"
         private const val KEY_LAST_CHECK_AT = "last_chapter_check_at"
+        private const val KEY_NEXT_ADAPTIVE_MIN = "next_adaptive_min"
+        private const val KEY_NEXT_UNLOCK_AT = "next_unlock_at"
+        private const val KEY_AUTO_CLAIM_TOKEN = "auto_claim_daily_token"
+        private const val KEY_NOTIFY_DAILY_TOKEN = "notify_daily_token"
+        private const val KEY_LAST_TOKEN_CLAIM_DAY = "last_token_claim_utc_day"
+        private const val KEY_LAST_TOKEN_CLAIM_AT = "last_token_claim_at"
+        private const val KEY_LAST_TOKEN_BALANCE = "last_known_token_balance"
     }
 }

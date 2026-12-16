@@ -24,6 +24,7 @@ object AppNotifications {
 
     const val CHANNEL_NEW_CHAPTERS = "new_chapters"
     const val CHANNEL_DOWNLOADS = "chapter_downloads"
+    const val CHANNEL_REWARDS = "daily_rewards"
 
     const val EXTRA_SERIES_ID = "asura_open_series_id"
     const val EXTRA_CHAPTER_NUMBER = "asura_open_chapter_number"
@@ -47,6 +48,15 @@ object AppNotifications {
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
                 description = "Alerts when offline chapter downloads finish"
+            },
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL_REWARDS,
+                "Daily Tokens",
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = "Alerts when your daily free Asura token is automatically claimed"
             },
         )
     }
@@ -140,6 +150,37 @@ object AppNotifications {
 
         runCatching {
             NotificationManagerCompat.from(context).notify(requestCode, notification)
+        }
+    }
+
+    fun notifyDailyTokenClaimed(context: Context, newBalance: Int) {
+        if (!hasPermission(context)) return
+        ensureChannels(context)
+
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pending = PendingIntent.getActivity(
+            context,
+            30_001,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val body = if (newBalance >= 5) {
+            "Balance: $newBalance tokens — ready to unlock an early-access chapter!"
+        } else {
+            "Balance: $newBalance / 5 tokens toward your next chapter unlock."
+        }
+        val notification = NotificationCompat.Builder(context, CHANNEL_REWARDS)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("Daily Asura Token Claimed (+1)")
+            .setContentText(body)
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(30_001, notification)
         }
     }
 }

@@ -130,6 +130,172 @@ data class BrowsePage(
     val total: Int = 0,
 )
 
+/** Author metadata on an Asura Scans comment. */
+data class CommentUser(
+    val id: Long,
+    val username: String,
+    val avatarUrl: String,
+    val role: String,
+    val isPremium: Boolean,
+)
+
+/** One comment or reply on a series or chapter. */
+data class CommentItem(
+    val id: Long,
+    val content: String,
+    val createdAt: String?,
+    val isEdited: Boolean,
+    val isPinned: Boolean,
+    val upvotes: Int,
+    val downvotes: Int,
+    val userVote: Int?, // 1 = up, -1 = down, null = none
+    val replyCount: Int,
+    val user: CommentUser,
+    val replies: List<CommentItem> = emptyList(),
+)
+
+data class CommentsPage(
+    val items: List<CommentItem>,
+    val total: Int,
+    val hasMore: Boolean,
+)
+
+sealed interface CommentTarget {
+    val apiSegment: String
+    val id: Long
+
+    data class Series(override val id: Long) : CommentTarget {
+        override val apiSegment: String = "series"
+    }
+
+    data class Chapter(override val id: Long) : CommentTarget {
+        override val apiSegment: String = "chapters"
+    }
+}
+
+/** Public user profile from GET /api/users/{username}. */
+data class PublicProfile(
+    val id: Long,
+    val username: String,
+    val avatarUrl: String,
+    val bannerUrl: String,
+    val description: String,
+    val role: String,
+    val hasPremium: Boolean,
+    val chaptersRead: Int,
+    val karma: Int,
+    val seasonKarma: Int,
+    val commentCount: Int,
+    val totalBookmarks: Int,
+    val createdAt: String?,
+    val achievements: List<String> = emptyList(),
+    val guildName: String? = null,
+    val guildColor: String? = null,
+    val commentsVisibility: String = "everyone",
+    val bookmarksVisibility: String = "everyone",
+    val activityVisibility: String = "everyone",
+    val canSeeBookmarks: Boolean = false,
+    val canSeeComments: Boolean = true,
+    val isOwnProfile: Boolean = false,
+    val bookmarks: List<SeriesSummary> = emptyList(),
+)
+
+/** One comment posted by a user on their public profile. */
+data class UserCommentActivity(
+    val id: Long,
+    val body: String,
+    val createdAt: String?,
+    val upvotes: Int,
+    val downvotes: Int,
+    val replyCount: Int,
+    val seriesSlug: String,
+    val seriesTitle: String,
+    val seriesCover: String,
+    val chapterNumber: String?,
+)
+
+/** One reading history entry from GET /api/me/history or local DB. */
+data class HistoryEntry(
+    val id: Long,
+    val seriesId: Long,
+    val slug: String,
+    val title: String,
+    val cover: String,
+    val chapterNumber: Double,
+    val chapterTitle: String?,
+    val readAt: String?,
+    val readAtMillis: Long = 0L,
+    val fromCloud: Boolean = false,
+)
+
+/** Conversation thread summary from GET /api/me/conversations. */
+data class ConversationSummary(
+    val id: Long,
+    val title: String,
+    val otherUsername: String,
+    val otherAvatar: String,
+    val lastMessage: String,
+    val lastMessageAt: String?,
+    val unread: Int,
+)
+
+/** One message inside a DM conversation. */
+data class DirectMessage(
+    val id: Long,
+    val senderUsername: String,
+    val senderAvatar: String,
+    val body: String,
+    val createdAt: String?,
+    val mine: Boolean,
+)
+
+/** Friend or pending friend request entry. */
+data class FriendItem(
+    val friendshipId: Long,
+    val username: String,
+    val avatarUrl: String,
+    val role: String,
+    val direction: String = "friend", // "friend", "incoming", "sent"
+)
+
+data class BlockedUser(
+    val id: Long,
+    val username: String,
+    val avatarUrl: String,
+)
+
+/** Server-synced Asura Scans account settings snapshot. */
+data class AccountSettingsState(
+    val continueReadingEnabled: Boolean = true,
+    val newSeriesNotifications: Boolean = true,
+    val commentTint: String = "",
+    val availableTints: List<String> = emptyList(),
+    val discordLinked: Boolean = false,
+    val discordUsername: String = "",
+    val blockedUsers: List<BlockedUser> = emptyList(),
+    val tokenBalance: Int = 0,
+    val shardBalance: Int = 0,
+    val commentsVisibility: String = "everyone",
+    val bookmarksVisibility: String = "everyone",
+    val activityVisibility: String = "everyone",
+)
+
+/** Personalized For You recommendations result. */
+data class ForYouFeed(
+    val items: List<SeriesSummary>,
+    val isPersonalizedCloud: Boolean,
+    val requiresMythic: Boolean,
+)
+
+/** Daily free token claim state & wallet balance from /api/tokens/{claim-status,claim,balance}. */
+data class DailyTokenStatus(
+    val claimedToday: Boolean,
+    val balance: Int,
+    val totalEarned: Int = 0,
+    val justClaimed: Boolean = false,
+    val error: String? = null,
+)
+
 /**
  * Chapter numbers are doubles on the site (12, 12.5, ...) but must appear in URLs and
  * folder names as "12" rather than "12.0".
