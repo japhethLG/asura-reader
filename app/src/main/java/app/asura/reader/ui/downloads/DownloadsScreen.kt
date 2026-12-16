@@ -23,6 +23,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DownloadDone
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Button
@@ -39,7 +41,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -88,6 +92,38 @@ fun DownloadsScreen(
     val queuedCount = active.count { it.state == ChapterState.QUEUED }
     val failedCount = active.count { it.state == ChapterState.FAILED }
     val hasFailed = failedCount > 0
+    var expandedSeriesIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    val activeGroups = remember(active) {
+        active.groupBy { it.seriesId }
+            .values
+            .map { list ->
+                val sorted = list.sortedWith(
+                    compareBy<ActiveDownload> {
+                        when (it.state) {
+                            ChapterState.DOWNLOADING -> 0
+                            ChapterState.QUEUED -> 1
+                            else -> 2
+                        }
+                    }.thenBy { it.number },
+                )
+                val first = sorted.first()
+                ActiveSeriesGroup(
+                    seriesId = first.seriesId,
+                    seriesTitle = first.seriesTitle,
+                    cover = first.cover,
+                    items = sorted,
+                )
+            }
+            .sortedWith(
+                compareBy<ActiveSeriesGroup> { group ->
+                    when {
+                        group.items.any { it.state == ChapterState.DOWNLOADING } -> 0
+                        group.items.any { it.state == ChapterState.QUEUED } -> 1
+                        else -> 2
+                    }
+                }.thenBy { it.seriesTitle.lowercase() },
+            )
+    }
 
     ScreenScaffold(
         title = "Downloads",
@@ -151,10 +187,11 @@ fun DownloadsScreen(
                         }
                     }
 
-                    // Dedicated Downloading section (always visible when active, compact idle status otherwise)
+                    // Dedicated Downloading section grouped by series so multiple series & offline items stay visible
                     item(key = "active-section-header") {
                         DownloadingHeaderCard(
                             active = active,
+                            seriesCount = activeGroups.size,
                             downloadingCount = downloadingCount,
                             queuedCount = queuedCount,
                             failedCount = failedCount,
@@ -163,14 +200,32 @@ fun DownloadsScreen(
                             onCancelAll = viewModel::cancelAll,
                         )
                     }
-                    if (active.isNotEmpty()) {
-                        items(active, key = { "active-${it.seriesId}-${it.number}" }) { item ->
-                            ActiveRow(
-                                item = item,
-                                onOpenSeries = { onOpenSeries(item.seriesId) },
-                                onCancel = { viewModel.cancel(item) },
-                                onRetry = { viewModel.retry(item) },
+                    activeGroups.forEach { group ->
+                        val expanded = group.seriesId in expandedSeriesIds
+                        item(key = "group-${group.seriesId}") {
+                            ActiveSeriesGroupCard(
+                                group = group,
+                                expanded = expanded,
+                                onToggleExpand = {
+                                    expandedSeriesIds = if (expanded) {
+                                        expandedSeriesIds - group.seriesId
+                                    } else {
+                                        expandedSeriesIds + group.seriesId
+                                    }
+                                },
+                                onOpenSeries = { onOpenSeries(group.seriesId) },
+                                onRetryFailed = { viewModel.retrySeriesFailed(group.seriesId) },
+                                onCancelSeries = { viewModel.cancelSeries(group.seriesId, group.seriesTitle) },
                             )
+                        }
+                        if (expanded) {
+                            items(group.items, key = { "active-${it.seriesId}-${it.number}" }) { item ->
+                                ActiveChapterRow(
+                                    item = item,
+                                    onCancel = { viewModel.cancel(item) },
+                                    onRetry = { viewModel.retry(item) },
+                                )
+                            }
                         }
                     }
 
@@ -206,9 +261,17 @@ private fun SectionTitle(text: String) {
     )
 }
 
+private data class ActiveSeriesGroup(
+    val seriesId: Long,
+    val seriesTitle: String,
+    val cover: String,
+    val items: List<ActiveDownload>,
+)
+
 @Composable
 private fun DownloadingHeaderCard(
     active: List<ActiveDownload>,
+    seriesCount: Int,
     downloadingCount: Int,
     queuedCount: Int,
     failedCount: Int,
@@ -223,6 +286,7 @@ private fun DownloadingHeaderCard(
             if (downloadingCount > 0) add("$downloadingCount downloading")
             if (queuedCount > 0) add("$queuedCount queued")
             if (failedCount > 0) add("$failedCount failed")
+            if (seriesCount > 1) add("$seriesCount series")
         }.joinToString(" · ")
     }
     Column(
@@ -311,9 +375,151 @@ private fun DownloadingHeaderCard(
 }
 
 @Composable
-private fun ActiveRow(
-    item: ActiveDownload,
+private fun ActiveSeriesGroupCard(
+    group: ActiveSeriesGroup,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
     onOpenSeries: () -> Unit,
+    onRetryFailed: () -> Unit,
+    onCancelSeries: () -> Unit,
+) {
+    val downloading = group.items.filter { it.state == ChapterState.DOWNLOADING }
+    val queuedCount = group.items.count { it.state == ChapterState.QUEUED }
+    val failedCount = group.items.count { it.state == ChapterState.FAILED }
+    val isBusy = downloading.isNotEmpty() || queuedCount > 0
+    val current = downloading.firstOrNull()
+
+    val summary = buildString {
+        when {
+            current != null && current.pageCount > 0 ->
+                append("${current.number.chapterLabel()} · ${current.progress}/${current.pageCount} pages")
+            current != null ->
+                append("${current.number.chapterLabel()} · Fetching pages…")
+            queuedCount > 0 ->
+                append("$queuedCount queued")
+        }
+        if (current != null && queuedCount > 0) append(" · $queuedCount queued")
+        if (failedCount > 0) {
+            if (isNotEmpty()) append(" · ")
+            append("$failedCount failed")
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(AsuraSurface)
+            .border(
+                1.dp,
+                if (downloading.isNotEmpty()) AsuraPurple.copy(alpha = 0.55f) else AsuraOutline.copy(alpha = 0.75f),
+                RoundedCornerShape(10.dp),
+            )
+            .clickable(onClick = onToggleExpand)
+            .padding(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Cover(
+                url = group.cover,
+                modifier = Modifier
+                    .size(width = 42.dp, height = 58.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(onClick = onOpenSeries),
+                contentDescription = group.seriesTitle,
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = group.seriesTitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "${group.items.size} ch.",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (downloading.isNotEmpty()) AsuraAccent else AsuraTextMuted,
+                        modifier = Modifier
+                            .background(
+                                if (downloading.isNotEmpty()) AsuraPurple.copy(alpha = 0.24f) else AsuraSurfaceHigh,
+                                RoundedCornerShape(4.dp),
+                            )
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    )
+                }
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = summary,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = when {
+                        downloading.isNotEmpty() -> AsuraAccent
+                        failedCount > 0 && !isBusy -> MaterialTheme.colorScheme.error
+                        else -> AsuraTextSubtle
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (downloading.isNotEmpty()) {
+                    val knownTotal = downloading.sumOf { it.pageCount }
+                    val knownDone = downloading.sumOf { it.progress }
+                    Spacer(Modifier.height(6.dp))
+                    if (knownTotal > 0) {
+                        LinearProgressIndicator(
+                            progress = { (knownDone.toFloat() / knownTotal).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(3.5.dp).clip(RoundedCornerShape(2.dp)),
+                            color = AsuraPurple,
+                            trackColor = AsuraOutline,
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().height(3.5.dp).clip(RoundedCornerShape(2.dp)),
+                            color = AsuraPurple,
+                            trackColor = AsuraOutline,
+                        )
+                    }
+                }
+            }
+            if (failedCount > 0) {
+                IconButton(onClick = onRetryFailed, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        Icons.Default.Refresh,
+                        contentDescription = "Retry failed in ${group.seriesTitle}",
+                        tint = AsuraAccent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            IconButton(onClick = onCancelSeries, modifier = Modifier.size(34.dp)) {
+                Icon(
+                    Icons.Default.Close,
+                    contentDescription = "Cancel ${group.seriesTitle} downloads",
+                    tint = AsuraTextMuted,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Icon(
+                imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                contentDescription = if (expanded) "Collapse chapters" else "Expand chapters",
+                tint = AsuraAccent,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActiveChapterRow(
+    item: ActiveDownload,
     onCancel: () -> Unit,
     onRetry: () -> Unit,
 ) {
@@ -326,55 +532,47 @@ private fun ActiveRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(AsuraSurface)
+            .padding(start = 26.dp, end = 14.dp, top = 2.dp, bottom = 2.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(AsuraSurface.copy(alpha = 0.85f))
             .border(
                 1.dp,
-                if (downloading) AsuraPurple.copy(alpha = 0.45f) else AsuraOutline.copy(alpha = 0.7f),
-                RoundedCornerShape(10.dp),
+                if (downloading) AsuraPurple.copy(alpha = 0.45f) else AsuraOutline.copy(alpha = 0.55f),
+                RoundedCornerShape(8.dp),
             )
-            .clickable(onClick = onOpenSeries)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(modifier = Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+        Box(modifier = Modifier.size(28.dp), contentAlignment = Alignment.Center) {
             when {
-                queued -> Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(AsuraSurfaceHigh),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Default.Schedule,
-                        contentDescription = "Queued",
-                        tint = AsuraTextMuted,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
+                queued -> Icon(
+                    Icons.Default.Schedule,
+                    contentDescription = "Queued",
+                    tint = AsuraTextSubtle,
+                    modifier = Modifier.size(16.dp),
+                )
                 failed -> Icon(
                     Icons.Default.Refresh,
                     contentDescription = "Failed",
                     tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(18.dp),
                 )
                 !hasPages -> CircularProgressIndicator(
-                    modifier = Modifier.size(24.dp),
-                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp,
                     color = AsuraPurple,
                 )
                 else -> {
                     CircularProgressIndicator(
                         progress = { fraction },
-                        modifier = Modifier.size(28.dp),
-                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(24.dp),
+                        strokeWidth = 2.5.dp,
                         color = AsuraPurple,
                         trackColor = AsuraOutline,
                     )
                     Text(
                         text = "${(fraction * 100).toInt()}",
-                        fontSize = 9.sp,
+                        fontSize = 8.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                     )
@@ -385,22 +583,19 @@ private fun ActiveRow(
 
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = item.seriesTitle,
-                style = MaterialTheme.typography.bodyMedium,
+                text = item.number.chapterLabel(),
+                style = MaterialTheme.typography.bodySmall,
                 fontWeight = FontWeight.SemiBold,
                 color = Color.White,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = buildString {
-                    append(item.number.chapterLabel())
-                    when {
-                        queued -> append(" · Queued")
-                        failed -> append(" · Failed — tap retry")
-                        hasPages -> append(" · Downloading ${item.progress}/${item.pageCount} pages")
-                        else -> append(" · Fetching pages…")
-                    }
+                text = when {
+                    queued -> "Queued"
+                    failed -> "Failed — tap retry"
+                    hasPages -> "Downloading ${item.progress}/${item.pageCount} pages"
+                    else -> "Fetching pages…"
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = when {
@@ -410,7 +605,7 @@ private fun ActiveRow(
                 },
             )
             if (downloading) {
-                Spacer(Modifier.height(5.dp))
+                Spacer(Modifier.height(4.dp))
                 if (hasPages) {
                     LinearProgressIndicator(
                         progress = { fraction },
@@ -429,12 +624,12 @@ private fun ActiveRow(
         }
 
         if (failed) {
-            IconButton(onClick = onRetry) {
-                Icon(Icons.Default.Refresh, contentDescription = "Retry download", tint = AsuraAccent)
+            IconButton(onClick = onRetry, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Default.Refresh, contentDescription = "Retry download", tint = AsuraAccent, modifier = Modifier.size(16.dp))
             }
         }
-        IconButton(onClick = onCancel) {
-            Icon(Icons.Default.Close, contentDescription = "Cancel download", tint = AsuraTextMuted)
+        IconButton(onClick = onCancel, modifier = Modifier.size(32.dp)) {
+            Icon(Icons.Default.Close, contentDescription = "Cancel download", tint = AsuraTextMuted, modifier = Modifier.size(16.dp))
         }
     }
 }

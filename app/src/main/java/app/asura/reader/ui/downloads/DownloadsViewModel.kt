@@ -72,11 +72,33 @@ class DownloadsViewModel : ViewModel() {
         viewModelScope.launch { Downloads.cancel(app, item.seriesId, item.number) }
     }
 
+    fun cancelSeries(seriesId: Long, seriesTitle: String) {
+        viewModelScope.launch {
+            Downloads.cancelSeries(app, seriesId)
+            notice = "Cancelled downloads for $seriesTitle."
+        }
+    }
+
+    fun retrySeriesFailed(seriesId: Long) {
+        val failed = active.value.filter { it.seriesId == seriesId && it.state == ChapterState.FAILED }
+        if (failed.isEmpty()) return
+        viewModelScope.launch {
+            val slug = withContext(Dispatchers.IO) {
+                Graph.store.series(seriesId)?.slug
+            } ?: return@launch
+            failed.forEach { Downloads.cancel(app, seriesId, it.number) }
+            Downloads.enqueue(app, seriesId, slug, failed.map { it.number }, replace = true)
+            notice = "Retrying ${failed.size} failed chapter(s)."
+        }
+    }
+
     fun cancelAll() {
         val current = active.value
         if (current.isEmpty()) return
         viewModelScope.launch {
-            current.forEach { Downloads.cancel(app, it.seriesId, it.number) }
+            current.map { it.seriesId }.distinct().forEach { sid ->
+                Downloads.cancelSeries(app, sid)
+            }
             notice = "Cancelled ${current.size} downloads."
         }
     }

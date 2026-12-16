@@ -842,7 +842,6 @@ class AsuraClient(
         }.orEmpty()
         arr.mapNotNull { el ->
             val o = el as? JsonObject ?: return@mapNotNull null
-            val id = o.string("id").ifBlank { o.number("id").toLong().toString() }
             val type = o.string("type").ifBlank { o.string("kind") }.lowercase()
             val title = o.string("title").ifBlank {
                 when {
@@ -860,6 +859,13 @@ class AsuraClient(
             val isRead = o.bool("is_read") || o.bool("read") || o.string("read_at").isNotBlank()
             val createdAt = o.string("created_at").takeIf { it.isNotBlank() }
             if (body.isBlank() && title.isBlank()) return@mapNotNull null
+            val rawId = o.string("id").ifBlank {
+                val n = o.number("id").toLong()
+                if (n > 0L) n.toString() else ""
+            }
+            val id = rawId.ifBlank {
+                "${type}|${title}|${body}|${createdAt.orEmpty()}".hashCode().toString()
+            }
             SiteNotification(
                 id = id,
                 kind = type.ifBlank { "site" },
@@ -871,11 +877,39 @@ class AsuraClient(
                 isRead = isRead,
                 createdAt = createdAt,
             )
-        }
+        }.distinctBy { it.id }
     }.getOrDefault(emptyList())
 
+    fun markSiteNotificationRead(id: String) {
+        val clean = id.trim()
+        if (clean.isBlank()) return
+        val ok = runCatching { authedMutation("POST", "$base/api/me/notifications/$clean/read", "{}") }.isSuccess
+        if (!ok) {
+            runCatching { authedMutation("PATCH", "$base/api/me/notifications/$clean", """{"is_read":true,"read":true}""") }
+        }
+    }
+
     fun markAllSiteNotificationsRead() {
-        runCatching { authedMutation("POST", "$base/api/me/notifications/read-all", "{}") }
+        val ok = runCatching { authedMutation("POST", "$base/api/me/notifications/read-all", "{}") }.isSuccess
+        if (!ok) {
+            val ok2 = runCatching { authedMutation("POST", "$base/api/me/notifications/mark-all-read", "{}") }.isSuccess
+            if (!ok2) {
+                runCatching { authedMutation("PATCH", "$base/api/me/notifications", """{"is_read":true,"read":true}""") }
+            }
+        }
+    }
+
+    fun deleteSiteNotification(id: String) {
+        val clean = id.trim()
+        if (clean.isBlank()) return
+        runCatching { authedMutation("DELETE", "$base/api/me/notifications/$clean", null) }
+    }
+
+    fun clearSiteNotifications() {
+        val ok = runCatching { authedMutation("DELETE", "$base/api/me/notifications", null) }.isSuccess
+        if (!ok) {
+            runCatching { authedMutation("POST", "$base/api/me/notifications/clear", "{}") }
+        }
     }
 
     // For You / Discovery & Site Reports ----------------------------------------------

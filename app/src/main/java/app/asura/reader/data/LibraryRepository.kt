@@ -45,8 +45,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -367,18 +371,100 @@ class LibraryRepository(
         store.clearSearchHistory()
     }
 
+    /** Persistent local state for remote site notifications so read/unread/delete never reset on refresh. */
+    private val remoteNotifPrefs = context.getSharedPreferences("remote_notifications_state", Context.MODE_PRIVATE)
+    private val _remoteReadIds = MutableStateFlow(
+        remoteNotifPrefs.getStringSet("read_ids", emptySet()).orEmpty().toSet(),
+    )
+    private val _remoteUnreadIds = MutableStateFlow(
+        remoteNotifPrefs.getStringSet("unread_ids", emptySet()).orEmpty().toSet(),
+    )
+    private val _remoteDismissedIds = MutableStateFlow(
+        remoteNotifPrefs.getStringSet("dismissed_ids", emptySet()).orEmpty().toSet(),
+    )
+    val remoteNotificationReadIds: StateFlow<Set<String>> = _remoteReadIds.asStateFlow()
+    val remoteNotificationUnreadIds: StateFlow<Set<String>> = _remoteUnreadIds.asStateFlow()
+    val remoteNotificationDismissedIds: StateFlow<Set<String>> = _remoteDismissedIds.asStateFlow()
+
+    private fun saveRemoteNotifSets(read: Set<String>, unread: Set<String>, dismissed: Set<String>) {
+        // Keep bounded to most recent 300 entries so SharedPreferences never grows unboundedly.
+        val trimmedRead = if (read.size > 300) read.toList().takeLast(300).toSet() else read
+        val trimmedUnread = if (unread.size > 300) unread.toList().takeLast(300).toSet() else unread
+        val trimmedDismissed = if (dismissed.size > 300) dismissed.toList().takeLast(300).toSet() else dismissed
+        _remoteReadIds.value = trimmedRead
+        _remoteUnreadIds.value = trimmedUnread
+        _remoteDismissedIds.value = trimmedDismissed
+        remoteNotifPrefs.edit()
+            .putStringSet("read_ids", trimmedRead)
+            .putStringSet("unread_ids", trimmedUnread)
+            .putStringSet("dismissed_ids", trimmedDismissed)
+            .apply()
+    }
+
     suspend fun siteNotifications(): List<SiteNotification> = withContext(Dispatchers.IO) {
         if (accountPrefs.current == null) return@withContext emptyList()
         api.siteNotifications()
     }
 
-    suspend fun markAllNotificationsRead() = withContext(Dispatchers.IO) {
+    suspend fun markAllNotificationsRead(remoteIds: Collection<String> = emptyList()) = withContext(Dispatchers.IO) {
         store.markAllLocalNotificationsRead()
-        if (accountPrefs.current != null) api.markAllSiteNotificationsRead()
+        if (remoteIds.isNotEmpty()) {
+            saveRemoteNotifSets(
+                read = _remoteReadIds.value + remoteIds,
+                unread = _remoteUnreadIds.value - remoteIds.toSet(),
+                dismissed = _remoteDismissedIds.value,
+            )
+        }
+        if (accountPrefs.current != null) {
+            backgroundScope.launch { api.markAllSiteNotificationsRead() }
+        }
     }
 
     suspend fun markLocalNotificationRead(id: Long) = withContext(Dispatchers.IO) {
         store.markLocalNotificationRead(id)
+    }
+
+    suspend fun setLocalNotificationRead(id: Long, read: Boolean) = withContext(Dispatchers.IO) {
+        store.setLocalNotificationRead(id, read)
+    }
+
+    suspend fun deleteLocalNotification(id: Long) = withContext(Dispatchers.IO) {
+        store.deleteLocalNotification(id)
+    }
+
+    suspend fun setRemoteNotificationRead(remoteId: String, read: Boolean) = withContext(Dispatchers.IO) {
+        val nextRead = if (read) _remoteReadIds.value + remoteId else _remoteReadIds.value - remoteId
+        val nextUnread = if (read) _remoteUnreadIds.value - remoteId else _remoteUnreadIds.value + remoteId
+        saveRemoteNotifSets(nextRead, nextUnread, _remoteDismissedIds.value)
+        if (read && accountPrefs.current != null) {
+            backgroundScope.launch { api.markSiteNotificationRead(remoteId) }
+        }
+    }
+
+    suspend fun deleteRemoteNotification(remoteId: String) = withContext(Dispatchers.IO) {
+        saveRemoteNotifSets(
+            read = _remoteReadIds.value - remoteId,
+            unread = _remoteUnreadIds.value - remoteId,
+            dismissed = _remoteDismissedIds.value + remoteId,
+        )
+        if (accountPrefs.current != null) {
+            backgroundScope.launch { api.deleteSiteNotification(remoteId) }
+        }
+    }
+
+    suspend fun clearAllNotifications(remoteIds: Collection<String> = emptyList()) = withContext(Dispatchers.IO) {
+        store.clearLocalNotifications()
+        if (remoteIds.isNotEmpty()) {
+            val idSet = remoteIds.toSet()
+            saveRemoteNotifSets(
+                read = _remoteReadIds.value - idSet,
+                unread = _remoteUnreadIds.value - idSet,
+                dismissed = _remoteDismissedIds.value + idSet,
+            )
+        }
+        if (accountPrefs.current != null) {
+            backgroundScope.launch { api.clearSiteNotifications() }
+        }
     }
 
     suspend fun clearLocalNotifications() = withContext(Dispatchers.IO) {

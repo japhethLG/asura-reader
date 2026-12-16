@@ -790,8 +790,17 @@ class LibraryStore(context: Context) {
     }
 
     fun markLocalNotificationRead(id: Long) {
-        val values = ContentValues().apply { put("is_read", 1) }
+        setLocalNotificationRead(id, true)
+    }
+
+    fun setLocalNotificationRead(id: Long, read: Boolean) {
+        val values = ContentValues().apply { put("is_read", if (read) 1 else 0) }
         write.update("notifications", values, "id = ?", arrayOf(id.toString()))
+        bump()
+    }
+
+    fun deleteLocalNotification(id: Long) {
+        write.delete("notifications", "id = ?", arrayOf(id.toString()))
         bump()
     }
 

@@ -24,9 +24,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.DownloadDone
+import androidx.compose.material.icons.filled.MarkEmailUnread
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -57,9 +60,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.asura.reader.data.Graph
 import app.asura.reader.data.local.LocalNotification
 import app.asura.reader.data.remote.SiteNotification
+import app.asura.reader.data.work.DynamicUpdatePlanner
 import app.asura.reader.ui.common.EmptyState
 import app.asura.reader.ui.common.ScreenScaffold
 import app.asura.reader.ui.theme.AsuraAccent
+import app.asura.reader.ui.theme.AsuraCompleted
 import app.asura.reader.ui.theme.AsuraGold
 import app.asura.reader.ui.theme.AsuraOutline
 import app.asura.reader.ui.theme.AsuraPurple
@@ -79,6 +84,7 @@ private enum class NotificationFilter(val label: String) {
 private data class UnifiedNotification(
     val key: String,
     val localId: Long? = null,
+    val remoteId: String? = null,
     val kind: String,
     val title: String,
     val body: String,
@@ -104,6 +110,9 @@ fun NotificationsScreen(
     val scope = rememberCoroutineScope()
     val localItems by remember { Graph.repo.localNotifications() }
         .collectAsStateWithLifecycle(initialValue = emptyList())
+    val remoteReadIds by Graph.repo.remoteNotificationReadIds.collectAsStateWithLifecycle()
+    val remoteUnreadIds by Graph.repo.remoteNotificationUnreadIds.collectAsStateWithLifecycle()
+    val remoteDismissedIds by Graph.repo.remoteNotificationDismissedIds.collectAsStateWithLifecycle()
     val session by Graph.accountPrefs.session.collectAsStateWithLifecycle()
 
     var remoteItems by remember { mutableStateOf<List<SiteNotification>>(emptyList()) }
@@ -120,7 +129,23 @@ fun NotificationsScreen(
 
     LaunchedEffect(session?.username) { refreshRemote() }
 
-    val unified = remember(localItems, remoteItems, filter) {
+    val visibleRemote = remember(remoteItems, remoteReadIds, remoteUnreadIds, remoteDismissedIds) {
+        remoteItems
+            .filter { it.id !in remoteDismissedIds }
+            .map { r ->
+                val effectiveRead = when {
+                    r.id in remoteReadIds -> true
+                    r.id in remoteUnreadIds -> false
+                    else -> r.isRead
+                }
+                if (effectiveRead == r.isRead) r else r.copy(isRead = effectiveRead)
+            }
+    }
+
+    val hasAny = localItems.isNotEmpty() || visibleRemote.isNotEmpty()
+    val hasUnread = localItems.any { !it.isRead } || visibleRemote.any { !it.isRead }
+
+    val unified = remember(localItems, visibleRemote, filter) {
         val list = mutableListOf<UnifiedNotification>()
         localItems.forEach { n ->
             list += UnifiedNotification(
@@ -138,9 +163,11 @@ fun NotificationsScreen(
                 sortMillis = n.createdAt,
             )
         }
-        remoteItems.forEach { r ->
+        visibleRemote.forEach { r ->
+            val parsedMillis = DynamicUpdatePlanner.parseInstant(r.createdAt)?.toEpochMilli() ?: 0L
             list += UnifiedNotification(
                 key = "remote-${r.id}",
+                remoteId = r.id,
                 kind = r.kind,
                 title = r.title,
                 body = r.body,
@@ -149,7 +176,7 @@ fun NotificationsScreen(
                 username = r.username,
                 isRead = r.isRead,
                 timeLabel = formatRelativeTime(r.createdAt),
-                sortMillis = System.currentTimeMillis() - 1_000L,
+                sortMillis = parsedMillis,
             )
         }
         list.sortByDescending { it.sortMillis }
@@ -172,18 +199,19 @@ fun NotificationsScreen(
             }
         },
         actions = {
-            if (localItems.any { !it.isRead } || remoteItems.any { !it.isRead }) {
+            if (hasUnread) {
                 IconButton(onClick = {
-                    scope.launch {
-                        Graph.repo.markAllNotificationsRead()
-                        remoteItems = remoteItems.map { it.copy(isRead = true) }
-                    }
+                    val ids = visibleRemote.map { it.id }
+                    scope.launch { Graph.repo.markAllNotificationsRead(ids) }
                 }) {
                     Icon(Icons.Default.DoneAll, contentDescription = "Mark all read", tint = Color.White)
                 }
             }
-            if (localItems.isNotEmpty()) {
-                IconButton(onClick = { scope.launch { Graph.repo.clearLocalNotifications() } }) {
+            if (hasAny) {
+                IconButton(onClick = {
+                    val ids = visibleRemote.map { it.id }
+                    scope.launch { Graph.repo.clearAllNotifications(ids) }
+                }) {
                     Icon(Icons.Default.DeleteSweep, contentDescription = "Clear notifications", tint = Color.White)
                 }
             }
@@ -237,9 +265,31 @@ fun NotificationsScreen(
                         items(unified, key = { it.key }) { item ->
                             NotificationCard(
                                 item = item,
+                                onToggleRead = {
+                                    val nextRead = !item.isRead
+                                    scope.launch {
+                                        when {
+                                            item.localId != null -> Graph.repo.setLocalNotificationRead(item.localId, nextRead)
+                                            item.remoteId != null -> Graph.repo.setRemoteNotificationRead(item.remoteId, nextRead)
+                                        }
+                                    }
+                                },
+                                onDelete = {
+                                    scope.launch {
+                                        when {
+                                            item.localId != null -> Graph.repo.deleteLocalNotification(item.localId)
+                                            item.remoteId != null -> Graph.repo.deleteRemoteNotification(item.remoteId)
+                                        }
+                                    }
+                                },
                                 onClick = {
-                                    item.localId?.let { id ->
-                                        scope.launch { Graph.repo.markLocalNotificationRead(id) }
+                                    if (!item.isRead) {
+                                        scope.launch {
+                                            when {
+                                                item.localId != null -> Graph.repo.setLocalNotificationRead(item.localId, true)
+                                                item.remoteId != null -> Graph.repo.setRemoteNotificationRead(item.remoteId, true)
+                                            }
+                                        }
                                     }
                                     when {
                                         item.kind == "dm" || item.kind == "friend_request" -> onOpenMessages()
@@ -262,6 +312,8 @@ fun NotificationsScreen(
 @Composable
 private fun NotificationCard(
     item: UnifiedNotification,
+    onToggleRead: () -> Unit,
+    onDelete: () -> Unit,
     onClick: () -> Unit,
 ) {
     val icon = when (item.kind) {
@@ -289,9 +341,9 @@ private fun NotificationCard(
                 RoundedCornerShape(10.dp),
             )
             .clickable(onClick = onClick)
-            .padding(12.dp),
+            .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Box(
             modifier = Modifier
@@ -308,7 +360,7 @@ private fun NotificationCard(
                     text = item.title,
                     fontSize = 13.5.sp,
                     fontWeight = if (item.isRead) FontWeight.Medium else FontWeight.Bold,
-                    color = Color.White,
+                    color = if (item.isRead) Color.White.copy(alpha = 0.78f) else Color.White,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
@@ -333,6 +385,24 @@ private fun NotificationCard(
             if (item.timeLabel.isNotBlank()) {
                 Spacer(Modifier.height(3.dp))
                 Text(item.timeLabel, fontSize = 10.5.sp, color = AsuraTextSubtle)
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onToggleRead, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    imageVector = if (item.isRead) Icons.Default.MarkEmailUnread else Icons.Default.Done,
+                    contentDescription = if (item.isRead) "Mark unread" else "Mark read",
+                    tint = if (item.isRead) AsuraTextSubtle else AsuraCompleted,
+                    modifier = Modifier.size(17.dp),
+                )
+            }
+            IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    imageVector = Icons.Default.DeleteOutline,
+                    contentDescription = "Delete notification",
+                    tint = AsuraTextMuted,
+                    modifier = Modifier.size(17.dp),
+                )
             }
         }
     }
