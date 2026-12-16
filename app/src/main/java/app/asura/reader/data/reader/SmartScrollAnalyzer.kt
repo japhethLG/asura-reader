@@ -26,7 +26,18 @@ enum class ScrollPaceZone(val label: String) {
     Light("Light"),
     Read("Read"),
     Hold("Hold"),
+    Away("Away"),
     Fixed("Fixed"),
+}
+
+/** Front-camera sampling cadence for on-device Gaze Pause (power vs. responsiveness). */
+enum class GazeScanRate(
+    val label: String,
+    val intervalMs: Long,
+) {
+    Fast("Fast", 250L),
+    Balanced("Balanced", 400L),
+    Eco("Eco", 700L),
 }
 
 /** Easing responsiveness when Smart Auto-Scroll changes pace between zones. */
@@ -40,22 +51,50 @@ enum class SmartTransitionPace(
     Gentle("Gentle", 0.38f, 0.75f),
 }
 
-/** Per-state user tuning for Smart (Text-Aware) Auto-Scroll. */
+/** Per-state user tuning for Smart (Text-Aware) Auto-Scroll, Focus Zone borders, and Gaze Pause. */
 data class SmartScrollConfig(
     val skipMultiplier: Float = 2.75f,   // 1.0..4.0 (blank & fade gutters)
     val artMultiplier: Float = 1.35f,    // 0.5..2.5 (artwork / SFX-only panels)
     val lightMultiplier: Float = 0.90f,  // 0.4..1.5 (short dialogue)
     val readMultiplier: Float = 0.35f,   // 0.15..1.0 (heavy dialogue)
+    val focusTopInset: Float = 0.15f,    // 0.00..0.45 (ignored top viewport margin)
+    val focusBottomInset: Float = 0.20f, // 0.00..0.45 (ignored bottom viewport margin)
+    val showFocusGuide: Boolean = false, // Show subtle horizontal focus-zone guide lines
     val discountSfx: Boolean = true,     // Discount giant/vertical SFX lettering to 25%
     val holdToPause: Boolean = true,     // Press-and-hold anywhere to pause (Hold state)
     val transition: SmartTransitionPace = SmartTransitionPace.Balanced,
+    val gazePauseEnabled: Boolean = false,
+    val gazeAwayDelayMs: Int = 900,           // 400..2500ms before entering Away state
+    val gazeAngleThresholdDeg: Int = 25,      // 15..40 deg max head yaw tolerance
+    val gazePauseEyesClosed: Boolean = true,  // Pause when both eyes stay closed
+    val gazeScanRate: GazeScanRate = GazeScanRate.Balanced,
+    val gazeDarkRoomFallback: Boolean = true, // Keep scrolling if room is too dark to detect face
+    val gazeLowBatteryPercent: Int = 20,      // 0 (off) or 10..50%: shut off camera below this when unplugged
 ) {
-    fun coerced(): SmartScrollConfig = copy(
-        skipMultiplier = skipMultiplier.coerceIn(1.0f, 4.0f),
-        artMultiplier = artMultiplier.coerceIn(0.5f, 2.5f),
-        lightMultiplier = lightMultiplier.coerceIn(0.4f, 1.5f),
-        readMultiplier = readMultiplier.coerceIn(0.15f, 1.0f),
-    )
+    fun coerced(): SmartScrollConfig {
+        var top = focusTopInset.coerceIn(0f, 0.45f)
+        var bottom = focusBottomInset.coerceIn(0f, 0.45f)
+        val maxCombined = 0.80f // Always keep at least 20% active reading band
+        if (top + bottom > maxCombined) {
+            val scale = maxCombined / (top + bottom)
+            top *= scale
+            bottom *= scale
+        }
+        return copy(
+            skipMultiplier = skipMultiplier.coerceIn(1.0f, 4.0f),
+            artMultiplier = artMultiplier.coerceIn(0.5f, 2.5f),
+            lightMultiplier = lightMultiplier.coerceIn(0.4f, 1.5f),
+            readMultiplier = readMultiplier.coerceIn(0.15f, 1.0f),
+            focusTopInset = top,
+            focusBottomInset = bottom,
+            gazeAwayDelayMs = gazeAwayDelayMs.coerceIn(400, 2500),
+            gazeAngleThresholdDeg = gazeAngleThresholdDeg.coerceIn(15, 40),
+            gazeLowBatteryPercent = if (gazeLowBatteryPercent <= 0) 0 else gazeLowBatteryPercent.coerceIn(10, 50),
+        )
+    }
+
+    /** Active focus window bottom fraction measured from viewport top (0..1). */
+    val focusBottomFraction: Float get() = (1f - focusBottomInset).coerceIn(focusTopInset + 0.15f, 1f)
 }
 
 /** Pure JVM representation of a recognized OCR text line inside a tile. */
@@ -99,7 +138,7 @@ data class PaceTarget(
  * easing, and paged-mode dwell timing.
  */
 object SmartScrollMath {
-    const val BANDS = 16
+    const val BANDS = 32
     const val MIN_MULTIPLIER = 0.32f
     const val ART_MULTIPLIER = 1.35f
     const val SKIP_MULTIPLIER = 2.75f

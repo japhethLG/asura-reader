@@ -1,6 +1,7 @@
 package app.asura.reader.data.local
 
 import android.content.Context
+import app.asura.reader.data.reader.GazeScanRate
 import app.asura.reader.data.reader.SmartScrollConfig
 import app.asura.reader.data.reader.SmartTransitionPace
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -64,14 +65,27 @@ class ReaderPrefs(context: Context) {
         val transitionName = prefs.getString(KEY_SMART_TRANSITION, SmartTransitionPace.Balanced.name)
         val transition = SmartTransitionPace.entries.firstOrNull { it.name == transitionName }
             ?: SmartTransitionPace.Balanced
+        val scanRateName = prefs.getString(KEY_GAZE_SCAN_RATE, GazeScanRate.Balanced.name)
+        val scanRate = GazeScanRate.entries.firstOrNull { it.name == scanRateName }
+            ?: GazeScanRate.Balanced
         val smartScroll = SmartScrollConfig(
             skipMultiplier = prefs.getFloat(KEY_SMART_SKIP_MULT, 2.75f),
             artMultiplier = prefs.getFloat(KEY_SMART_ART_MULT, 1.35f),
             lightMultiplier = prefs.getFloat(KEY_SMART_LIGHT_MULT, 0.90f),
             readMultiplier = prefs.getFloat(KEY_SMART_READ_MULT, 0.35f),
+            focusTopInset = prefs.getFloat(KEY_SMART_FOCUS_TOP, 0.15f),
+            focusBottomInset = prefs.getFloat(KEY_SMART_FOCUS_BOTTOM, 0.20f),
+            showFocusGuide = prefs.getBoolean(KEY_SMART_SHOW_GUIDE, false),
             discountSfx = prefs.getBoolean(KEY_SMART_DISCOUNT_SFX, true),
             holdToPause = prefs.getBoolean(KEY_SMART_HOLD_PAUSE, true),
             transition = transition,
+            gazePauseEnabled = prefs.getBoolean(KEY_GAZE_ENABLED, false),
+            gazeAwayDelayMs = prefs.getInt(KEY_GAZE_AWAY_DELAY_MS, 900),
+            gazeAngleThresholdDeg = prefs.getInt(KEY_GAZE_ANGLE_DEG, 25),
+            gazePauseEyesClosed = prefs.getBoolean(KEY_GAZE_EYES_CLOSED, true),
+            gazeScanRate = scanRate,
+            gazeDarkRoomFallback = prefs.getBoolean(KEY_GAZE_DARK_FALLBACK, true),
+            gazeLowBatteryPercent = prefs.getInt(KEY_GAZE_LOW_BATTERY_PCT, 20),
         ).coerced()
         val rawBrightness = prefs.getFloat(KEY_BRIGHTNESS, -1f)
         return ReaderSettings(
@@ -115,9 +129,19 @@ class ReaderPrefs(context: Context) {
             .putFloat(KEY_SMART_ART_MULT, sc.artMultiplier)
             .putFloat(KEY_SMART_LIGHT_MULT, sc.lightMultiplier)
             .putFloat(KEY_SMART_READ_MULT, sc.readMultiplier)
+            .putFloat(KEY_SMART_FOCUS_TOP, sc.focusTopInset)
+            .putFloat(KEY_SMART_FOCUS_BOTTOM, sc.focusBottomInset)
+            .putBoolean(KEY_SMART_SHOW_GUIDE, sc.showFocusGuide)
             .putBoolean(KEY_SMART_DISCOUNT_SFX, sc.discountSfx)
             .putBoolean(KEY_SMART_HOLD_PAUSE, sc.holdToPause)
             .putString(KEY_SMART_TRANSITION, sc.transition.name)
+            .putBoolean(KEY_GAZE_ENABLED, sc.gazePauseEnabled)
+            .putInt(KEY_GAZE_AWAY_DELAY_MS, sc.gazeAwayDelayMs)
+            .putInt(KEY_GAZE_ANGLE_DEG, sc.gazeAngleThresholdDeg)
+            .putBoolean(KEY_GAZE_EYES_CLOSED, sc.gazePauseEyesClosed)
+            .putString(KEY_GAZE_SCAN_RATE, sc.gazeScanRate.name)
+            .putBoolean(KEY_GAZE_DARK_FALLBACK, sc.gazeDarkRoomFallback)
+            .putInt(KEY_GAZE_LOW_BATTERY_PCT, sc.gazeLowBatteryPercent)
             .putBoolean(KEY_AUTO_NEXT, next.autoNextChapter)
             .putBoolean(KEY_PRELOAD_NEXT, next.preloadNextChapter)
             .putFloat(KEY_BRIGHTNESS, next.brightness)
@@ -142,9 +166,19 @@ class ReaderPrefs(context: Context) {
         private const val KEY_SMART_ART_MULT = "smart_art_mult"
         private const val KEY_SMART_LIGHT_MULT = "smart_light_mult"
         private const val KEY_SMART_READ_MULT = "smart_read_mult"
+        private const val KEY_SMART_FOCUS_TOP = "smart_focus_top"
+        private const val KEY_SMART_FOCUS_BOTTOM = "smart_focus_bottom"
+        private const val KEY_SMART_SHOW_GUIDE = "smart_show_guide"
         private const val KEY_SMART_DISCOUNT_SFX = "smart_discount_sfx"
         private const val KEY_SMART_HOLD_PAUSE = "smart_hold_pause"
         private const val KEY_SMART_TRANSITION = "smart_transition"
+        private const val KEY_GAZE_ENABLED = "gaze_pause_enabled"
+        private const val KEY_GAZE_AWAY_DELAY_MS = "gaze_away_delay_ms"
+        private const val KEY_GAZE_ANGLE_DEG = "gaze_angle_deg"
+        private const val KEY_GAZE_EYES_CLOSED = "gaze_eyes_closed"
+        private const val KEY_GAZE_SCAN_RATE = "gaze_scan_rate"
+        private const val KEY_GAZE_DARK_FALLBACK = "gaze_dark_fallback"
+        private const val KEY_GAZE_LOW_BATTERY_PCT = "gaze_low_battery_pct"
         private const val KEY_AUTO_NEXT = "auto_next_chapter"
         private const val KEY_PRELOAD_NEXT = "preload_next_chapter"
         private const val KEY_BRIGHTNESS = "brightness"

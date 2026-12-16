@@ -1,5 +1,6 @@
 package app.asura.reader.data.local
 
+import app.asura.reader.data.reader.GazeScanRate
 import app.asura.reader.data.reader.SmartTransitionPace
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -105,9 +106,19 @@ object BackupManager {
                 put("smartArtMult", reader.smartScroll.artMultiplier)
                 put("smartLightMult", reader.smartScroll.lightMultiplier)
                 put("smartReadMult", reader.smartScroll.readMultiplier)
+                put("smartFocusTop", reader.smartScroll.focusTopInset)
+                put("smartFocusBottom", reader.smartScroll.focusBottomInset)
+                put("smartShowFocusGuide", reader.smartScroll.showFocusGuide)
                 put("smartDiscountSfx", reader.smartScroll.discountSfx)
                 put("smartHoldToPause", reader.smartScroll.holdToPause)
                 put("smartTransition", reader.smartScroll.transition.name)
+                put("gazePauseEnabled", reader.smartScroll.gazePauseEnabled)
+                put("gazeAwayDelayMs", reader.smartScroll.gazeAwayDelayMs)
+                put("gazeAngleThresholdDeg", reader.smartScroll.gazeAngleThresholdDeg)
+                put("gazePauseEyesClosed", reader.smartScroll.gazePauseEyesClosed)
+                put("gazeScanRate", reader.smartScroll.gazeScanRate.name)
+                put("gazeDarkRoomFallback", reader.smartScroll.gazeDarkRoomFallback)
+                put("gazeLowBatteryPercent", reader.smartScroll.gazeLowBatteryPercent)
                 put("autoNextChapter", reader.autoNextChapter)
                 put("preloadNextChapter", reader.preloadNextChapter)
                 put("brightness", reader.brightness)
@@ -220,10 +231,21 @@ object BackupManager {
                         artMultiplier = o.dbl("smartArtMult")?.toFloat() ?: cur.smartScroll.artMultiplier,
                         lightMultiplier = o.dbl("smartLightMult")?.toFloat() ?: cur.smartScroll.lightMultiplier,
                         readMultiplier = o.dbl("smartReadMult")?.toFloat() ?: cur.smartScroll.readMultiplier,
+                        focusTopInset = o.dbl("smartFocusTop")?.toFloat() ?: cur.smartScroll.focusTopInset,
+                        focusBottomInset = o.dbl("smartFocusBottom")?.toFloat() ?: cur.smartScroll.focusBottomInset,
+                        showFocusGuide = o.bool("smartShowFocusGuide") ?: cur.smartScroll.showFocusGuide,
                         discountSfx = o.bool("smartDiscountSfx") ?: cur.smartScroll.discountSfx,
                         holdToPause = o.bool("smartHoldToPause") ?: cur.smartScroll.holdToPause,
                         transition = SmartTransitionPace.entries.firstOrNull { it.name == o.str("smartTransition") }
                             ?: cur.smartScroll.transition,
+                        gazePauseEnabled = o.bool("gazePauseEnabled") ?: cur.smartScroll.gazePauseEnabled,
+                        gazeAwayDelayMs = o.int("gazeAwayDelayMs") ?: cur.smartScroll.gazeAwayDelayMs,
+                        gazeAngleThresholdDeg = o.int("gazeAngleThresholdDeg") ?: cur.smartScroll.gazeAngleThresholdDeg,
+                        gazePauseEyesClosed = o.bool("gazePauseEyesClosed") ?: cur.smartScroll.gazePauseEyesClosed,
+                        gazeScanRate = GazeScanRate.entries.firstOrNull { it.name == o.str("gazeScanRate") }
+                            ?: cur.smartScroll.gazeScanRate,
+                        gazeDarkRoomFallback = o.bool("gazeDarkRoomFallback") ?: cur.smartScroll.gazeDarkRoomFallback,
+                        gazeLowBatteryPercent = o.int("gazeLowBatteryPercent") ?: cur.smartScroll.gazeLowBatteryPercent,
                     ).coerced(),
                     autoNextChapter = o.bool("autoNextChapter") ?: cur.autoNextChapter,
                     preloadNextChapter = o.bool("preloadNextChapter") ?: cur.preloadNextChapter,

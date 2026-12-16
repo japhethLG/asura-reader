@@ -42,7 +42,7 @@ class SmartScrollMathTest {
     @Test
     fun buildProfileDistributesWordsAcrossBandsAndClearsEmptyFlag() {
         val rawEmpty = BooleanArray(SmartScrollMath.BANDS) { true }
-        // Line spans bands 4 and 5 cleanly (512..768 on a 2048px tile, 128px per band)
+        // Line spans 25%..37.5% of a 2048px tile -> bands 8..11 on 32 bands (64px per band)
         val line = OcrLine(top = 512, bottom = 768, width = 240, height = 24, wordCount = 6, alnumChars = 30)
         val profile = SmartScrollMath.buildProfile(
             bitmapWidth = 900,
@@ -51,12 +51,12 @@ class SmartScrollMathTest {
             rawEmptyBands = rawEmpty,
         )
         assertEquals(6.0f, profile.totalWords, 0.01f)
-        assertEquals(3.0f, profile.bandWords[4], 0.01f)
-        assertEquals(3.0f, profile.bandWords[5], 0.01f)
-        assertFalse(profile.bandEmpty[4])
-        assertFalse(profile.bandEmpty[5])
+        for (b in 8..11) {
+            assertEquals(1.5f, profile.bandWords[b], 0.01f)
+            assertFalse(profile.bandEmpty[b])
+        }
         assertTrue(profile.bandEmpty[0])
-        assertTrue(profile.bandEmpty[15])
+        assertTrue(profile.bandEmpty[SmartScrollMath.BANDS - 1])
     }
 
     @Test
@@ -202,10 +202,50 @@ class SmartScrollMathTest {
             artMultiplier = -1f,
             lightMultiplier = 0.01f,
             readMultiplier = 5f,
+            focusTopInset = 0.45f,
+            focusBottomInset = 0.45f,
+            gazeAwayDelayMs = 100,
+            gazeAngleThresholdDeg = 80,
+            gazeLowBatteryPercent = 90,
         ).coerced()
         assertEquals(4.0f, clamped.skipMultiplier, 0.001f)
         assertEquals(0.5f, clamped.artMultiplier, 0.001f)
         assertEquals(0.4f, clamped.lightMultiplier, 0.001f)
         assertEquals(1.0f, clamped.readMultiplier, 0.001f)
+        assertTrue("Focus zone should preserve >= 20% active band", clamped.focusTopInset + clamped.focusBottomInset <= 0.801f)
+        assertEquals(400, clamped.gazeAwayDelayMs)
+        assertEquals(40, clamped.gazeAngleThresholdDeg)
+        assertEquals(50, clamped.gazeLowBatteryPercent)
+    }
+
+    @Test
+    fun shrunkFocusZoneSkipsBlankAroundLightBubble() {
+        // Single 4-word Light bubble occupying only bands 24..25 (~75%..81% down a blank tile)
+        val words = FloatArray(SmartScrollMath.BANDS) { 0f }
+        val empty = BooleanArray(SmartScrollMath.BANDS) { true }
+        words[24] = 2f
+        words[25] = 2f
+        empty[24] = false
+        empty[25] = false
+        val profile = TileReadingProfile(words, empty)
+
+        // Wide default window (15%..80%) sees the bubble near the bottom -> Light
+        val wideCfg = SmartScrollConfig(focusTopInset = 0.15f, focusBottomInset = 0.20f)
+        val wideRes = SmartScrollMath.evaluateFocusWindow(
+            listOf(FocusSlice(profile, wideCfg.focusTopInset, wideCfg.focusBottomFraction, 1000f)),
+            1000f,
+            wideCfg,
+        )!!
+        assertEquals(ScrollPaceZone.Light, wideRes.zone)
+
+        // Shrunk borders (30% top, 35% bottom -> 30%..65%) ignores the bottom bubble -> Skip!
+        val tightCfg = SmartScrollConfig(focusTopInset = 0.30f, focusBottomInset = 0.35f)
+        val beforeRes = SmartScrollMath.evaluateFocusWindow(
+            listOf(FocusSlice(profile, tightCfg.focusTopInset, tightCfg.focusBottomFraction, 600f)),
+            600f,
+            tightCfg,
+        )!!
+        assertEquals(ScrollPaceZone.Skip, beforeRes.zone)
+        assertEquals(tightCfg.skipMultiplier, beforeRes.multiplier, 0.01f)
     }
 }

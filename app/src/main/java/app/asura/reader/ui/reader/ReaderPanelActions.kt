@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -39,6 +40,8 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -57,7 +60,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -68,10 +74,12 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import app.asura.reader.BuildConfig
 import app.asura.reader.data.local.ColorFilterMode
+import app.asura.reader.data.reader.GazeAttentionStatus
 import app.asura.reader.data.reader.ScrollPaceZone
 import app.asura.reader.data.remote.chapterKey
 import app.asura.reader.ui.theme.AsuraAccent
 import app.asura.reader.ui.theme.AsuraGold
+import app.asura.reader.ui.theme.AsuraHiatus
 import app.asura.reader.ui.theme.AsuraOutline
 import app.asura.reader.ui.theme.AsuraPurple
 import app.asura.reader.ui.theme.AsuraSurface
@@ -233,6 +241,7 @@ fun AutoScrollControlsBar(
     smart: Boolean = true,
     held: Boolean = false,
     paceZone: ScrollPaceZone? = null,
+    gazeStatus: GazeAttentionStatus = GazeAttentionStatus.Off,
     onTogglePause: () -> Unit,
     onToggleSmart: () -> Unit = {},
     onOpenSmartSettings: (() -> Unit)? = null,
@@ -240,122 +249,226 @@ fun AutoScrollControlsBar(
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(24.dp))
-            .background(AsuraSurface.copy(alpha = 0.94f))
-            .border(1.dp, AsuraPurple.copy(alpha = 0.65f), RoundedCornerShape(24.dp))
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    val gazeAway = gazeStatus == GazeAttentionStatus.Away
+    val gazeNotice: Pair<String, Color>? = when (gazeStatus) {
+        GazeAttentionStatus.DarkFallback -> "Gaze fallback · Dark room" to AsuraGold
+        GazeAttentionStatus.LowBattery -> "Gaze off · Low battery" to AsuraHiatus
+        GazeAttentionStatus.Unavailable -> "Gaze · Camera unavailable" to AsuraHiatus
+        else -> null
+    }
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        IconButton(onClick = onTogglePause, modifier = Modifier.size(32.dp)) {
-            Icon(
-                imageVector = if (paused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                contentDescription = if (paused) "Resume auto-scroll" else "Pause auto-scroll",
-                tint = AsuraAccent,
-                modifier = Modifier.size(19.dp),
-            )
-        }
-        val modeShape = RoundedCornerShape(14.dp)
-        if (smart) {
-            val label = when {
-                held -> ScrollPaceZone.Hold.label
-                paused -> "Smart"
-                paceZone != null -> paceZone.label
-                else -> "Smart"
-            }
-            val tint = when {
-                held -> AsuraGold
-                paceZone == ScrollPaceZone.Read -> AsuraGold
-                paceZone == ScrollPaceZone.Skip || paceZone == ScrollPaceZone.Light -> AsuraAccent
-                else -> Color.White.copy(alpha = 0.85f)
-            }
+        if (gazeNotice != null) {
+            val (noticeText, noticeColor) = gazeNotice
             Row(
                 modifier = Modifier
-                    .height(26.dp)
-                    .clip(modeShape)
-                    .background(AsuraPurple.copy(alpha = 0.24f))
-                    .border(1.dp, AsuraPurple.copy(alpha = 0.6f), modeShape)
-                    .clickable(onClick = onToggleSmart)
-                    .padding(horizontal = 8.dp),
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(AsuraSurface.copy(alpha = 0.92f))
+                    .border(1.dp, noticeColor.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 10.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Default.AutoAwesome,
-                    contentDescription = "Smart auto-scroll",
-                    tint = tint,
+                    imageVector = Icons.Default.VisibilityOff,
+                    contentDescription = null,
+                    tint = noticeColor,
                     modifier = Modifier.size(12.dp),
                 )
-                Spacer(Modifier.width(4.dp))
                 Text(
-                    text = label,
-                    fontSize = 11.sp,
+                    text = noticeText,
+                    fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = tint,
-                    maxLines = 1,
-                )
-            }
-        } else {
-            Box(
-                modifier = Modifier
-                    .height(26.dp)
-                    .clip(modeShape)
-                    .background(AsuraSurfaceHigh)
-                    .clickable(onClick = onToggleSmart)
-                    .padding(horizontal = 8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "Fixed",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = AsuraTextMuted,
+                    color = noticeColor,
                     maxLines = 1,
                 )
             }
         }
-        IconButton(
-            onClick = { onChangeSpeed((speed - 0.25f).coerceAtLeast(0.4f)) },
-            modifier = Modifier.size(28.dp),
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(24.dp))
+                .background(AsuraSurface.copy(alpha = 0.94f))
+                .border(
+                    1.dp,
+                    if (gazeAway) AsuraGold.copy(alpha = 0.75f) else AsuraPurple.copy(alpha = 0.65f),
+                    RoundedCornerShape(24.dp),
+                )
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Icon(Icons.Default.Remove, contentDescription = "Slower", tint = AsuraTextMuted, modifier = Modifier.size(16.dp))
-        }
-        Text(
-            text = String.format(Locale.US, "%.2gx", speed),
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            color = Color.White,
-            modifier = Modifier.padding(horizontal = 2.dp),
-        )
-        IconButton(
-            onClick = { onChangeSpeed((speed + 0.25f).coerceAtMost(3.0f)) },
-            modifier = Modifier.size(28.dp),
-        ) {
-            Icon(Icons.Default.Add, contentDescription = "Faster", tint = AsuraTextMuted, modifier = Modifier.size(16.dp))
-        }
-        if (smart && onOpenSmartSettings != null) {
+            IconButton(onClick = onTogglePause, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    imageVector = if (paused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                    contentDescription = if (paused) "Resume auto-scroll" else "Pause auto-scroll",
+                    tint = AsuraAccent,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+            val modeShape = RoundedCornerShape(14.dp)
+            if (smart || gazeAway) {
+                val label = when {
+                    held -> ScrollPaceZone.Hold.label
+                    gazeAway -> ScrollPaceZone.Away.label
+                    paused -> if (smart) "Smart" else "Fixed"
+                    paceZone != null -> paceZone.label
+                    else -> if (smart) "Smart" else "Fixed"
+                }
+                val tint = when {
+                    held || gazeAway -> AsuraGold
+                    paceZone == ScrollPaceZone.Read -> AsuraGold
+                    paceZone == ScrollPaceZone.Skip || paceZone == ScrollPaceZone.Light -> AsuraAccent
+                    else -> Color.White.copy(alpha = 0.85f)
+                }
+                Row(
+                    modifier = Modifier
+                        .height(26.dp)
+                        .clip(modeShape)
+                        .background(if (gazeAway) AsuraGold.copy(alpha = 0.16f) else AsuraPurple.copy(alpha = 0.24f))
+                        .border(1.dp, if (gazeAway) AsuraGold.copy(alpha = 0.65f) else AsuraPurple.copy(alpha = 0.6f), modeShape)
+                        .clickable(onClick = onToggleSmart)
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = if (gazeAway) Icons.Default.VisibilityOff else Icons.Default.AutoAwesome,
+                        contentDescription = if (gazeAway) "Paused — looking away" else "Smart auto-scroll",
+                        tint = tint,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = label,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = tint,
+                        maxLines = 1,
+                    )
+                    if (!gazeAway && gazeStatus == GazeAttentionStatus.Attentive) {
+                        Spacer(Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.Default.Visibility,
+                            contentDescription = "Gaze tracking active",
+                            tint = AsuraAccent.copy(alpha = 0.85f),
+                            modifier = Modifier.size(11.dp),
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .height(26.dp)
+                        .clip(modeShape)
+                        .background(AsuraSurfaceHigh)
+                        .clickable(onClick = onToggleSmart)
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "Fixed",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = AsuraTextMuted,
+                        maxLines = 1,
+                    )
+                    if (gazeStatus == GazeAttentionStatus.Attentive) {
+                        Icon(
+                            imageVector = Icons.Default.Visibility,
+                            contentDescription = "Gaze tracking active",
+                            tint = AsuraAccent.copy(alpha = 0.85f),
+                            modifier = Modifier.size(11.dp),
+                        )
+                    }
+                }
+            }
             IconButton(
-                onClick = onOpenSmartSettings,
+                onClick = { onChangeSpeed((speed - 0.25f).coerceAtLeast(0.4f)) },
                 modifier = Modifier.size(28.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Default.Tune,
-                    contentDescription = "Smart scroll settings",
-                    tint = AsuraAccent,
-                    modifier = Modifier.size(16.dp),
-                )
+                Icon(Icons.Default.Remove, contentDescription = "Slower", tint = AsuraTextMuted, modifier = Modifier.size(16.dp))
+            }
+            Text(
+                text = String.format(Locale.US, "%.2gx", speed),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                modifier = Modifier.padding(horizontal = 2.dp),
+            )
+            IconButton(
+                onClick = { onChangeSpeed((speed + 0.25f).coerceAtMost(3.0f)) },
+                modifier = Modifier.size(28.dp),
+            ) {
+                Icon(Icons.Default.Add, contentDescription = "Faster", tint = AsuraTextMuted, modifier = Modifier.size(16.dp))
+            }
+            if (onOpenSmartSettings != null) {
+                IconButton(
+                    onClick = onOpenSmartSettings,
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = "Smart scroll settings",
+                        tint = AsuraAccent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(AsuraSurfaceHigh)
+                    .clickable(onClick = onStop),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Default.Close, contentDescription = "Stop auto-scroll", tint = Color.White, modifier = Modifier.size(14.dp))
             }
         }
-        Box(
-            modifier = Modifier
-                .size(26.dp)
-                .clip(CircleShape)
-                .background(AsuraSurfaceHigh)
-                .clickable(onClick = onStop),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(Icons.Default.Close, contentDescription = "Stop auto-scroll", tint = Color.White, modifier = Modifier.size(14.dp))
+    }
+}
+
+/** Non-interactive dashed guide lines & subtle shaded margins for the Smart Scroll Focus Zone. */
+@Composable
+fun FocusZoneGuideOverlay(
+    topInset: Float,
+    bottomInset: Float,
+) {
+    val dash = remember { PathEffect.dashPathEffect(floatArrayOf(14f, 10f), 0f) }
+    val clampedTop = topInset.coerceIn(0f, 0.45f)
+    val clampedBottom = bottomInset.coerceIn(0f, 0.45f)
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val h = size.height
+        val w = size.width
+        if (h <= 1f || w <= 1f) return@Canvas
+        val topY = h * clampedTop
+        val bottomY = h * (1f - clampedBottom)
+        val veil = Color.Black.copy(alpha = 0.16f)
+        val lineColor = AsuraAccent.copy(alpha = 0.72f)
+        val strokePx = 1.25.dp.toPx()
+
+        if (topY > 1f) {
+            drawRect(color = veil, topLeft = Offset.Zero, size = Size(w, topY))
+            drawLine(
+                color = lineColor,
+                start = Offset(0f, topY),
+                end = Offset(w, topY),
+                strokeWidth = strokePx,
+                pathEffect = dash,
+            )
+        }
+        if (bottomY < h - 1f) {
+            drawRect(color = veil, topLeft = Offset(0f, bottomY), size = Size(w, h - bottomY))
+            drawLine(
+                color = lineColor,
+                start = Offset(0f, bottomY),
+                end = Offset(w, bottomY),
+                strokeWidth = strokePx,
+                pathEffect = dash,
+            )
         }
     }
 }

@@ -133,6 +133,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.asura.reader.data.Graph
 import app.asura.reader.data.local.ChapterRow
@@ -141,6 +142,8 @@ import app.asura.reader.data.local.ReaderSettings
 import app.asura.reader.data.local.ReadingMode
 import app.asura.reader.data.local.ReadingWidth
 import app.asura.reader.data.reader.FocusSlice
+import app.asura.reader.data.reader.GazeAttentionController
+import app.asura.reader.data.reader.GazeAttentionStatus
 import app.asura.reader.data.reader.ScrollPaceZone
 import app.asura.reader.data.reader.SmartScrollAnalyzer
 import app.asura.reader.data.reader.SmartScrollMath
@@ -218,6 +221,7 @@ fun ReaderScreen(
     var autoScrolling by remember(number) { mutableStateOf(false) }
     var autoScrollPaused by remember(number) { mutableStateOf(false) }
     var autoScrollHeld by remember(number) { mutableStateOf(false) }
+    var gazeAwayState by remember(number) { mutableStateOf(false) }
     var autoScrollZone by remember(number) { mutableStateOf<ScrollPaceZone?>(null) }
     var subPixelOffset by remember(number) { mutableFloatStateOf(0f) }
     var panelMenuTarget by remember { mutableStateOf<Pair<Int, File>?>(null) }
@@ -300,6 +304,26 @@ fun ReaderScreen(
     // Keep screen on synced with preference
     val view = LocalView.current
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val gazeController = remember(context) { GazeAttentionController(context) }
+    val gazeStatus by gazeController.status.collectAsStateWithLifecycle()
+    DisposableEffect(gazeController) {
+        onDispose { gazeController.release() }
+    }
+    LaunchedEffect(gazeStatus) {
+        gazeAwayState = gazeStatus == GazeAttentionStatus.Away
+    }
+    LaunchedEffect(
+        autoScrolling,
+        autoScrollPaused,
+        chromeVisible,
+        showSmartScrollSheet,
+        settings.smartScroll,
+        lifecycleOwner,
+    ) {
+        val active = autoScrolling && !autoScrollPaused && !chromeVisible && !showSmartScrollSheet
+        gazeController.setState(active = active, owner = lifecycleOwner, config = settings.smartScroll)
+    }
     DisposableEffect(view, settings.keepScreenOn) {
         view.keepScreenOn = settings.keepScreenOn
         onDispose { view.keepScreenOn = false }
@@ -441,8 +465,12 @@ fun ReaderScreen(
         }
         if (isPagedMode) {
             while (autoScrolling) {
-                while (autoScrolling && (autoScrollPaused || autoScrollHeld || chromeVisible || showSmartScrollSheet)) {
-                    if (autoScrollHeld) autoScrollZone = ScrollPaceZone.Hold
+                while (autoScrolling && (autoScrollPaused || autoScrollHeld || gazeAwayState || chromeVisible || showSmartScrollSheet)) {
+                    if (autoScrollHeld) {
+                        autoScrollZone = ScrollPaceZone.Hold
+                    } else if (gazeAwayState) {
+                        autoScrollZone = ScrollPaceZone.Away
+                    }
                     delay(60L)
                 }
                 if (!autoScrolling) break
@@ -474,8 +502,12 @@ fun ReaderScreen(
                 }
                 var elapsedMs = 0L
                 while (autoScrolling && pagerState.currentPage == pageIdx) {
-                    if (autoScrollPaused || autoScrollHeld || chromeVisible || showSmartScrollSheet) {
-                        if (autoScrollHeld) autoScrollZone = ScrollPaceZone.Hold
+                    if (autoScrollPaused || autoScrollHeld || gazeAwayState || chromeVisible || showSmartScrollSheet) {
+                        if (autoScrollHeld) {
+                            autoScrollZone = ScrollPaceZone.Hold
+                        } else if (gazeAwayState) {
+                            autoScrollZone = ScrollPaceZone.Away
+                        }
                         delay(60L)
                         continue
                     }
@@ -502,7 +534,7 @@ fun ReaderScreen(
                     elapsedMs += 100L
                 }
                 if (autoScrolling && pagerState.currentPage == pageIdx &&
-                    !autoScrollPaused && !autoScrollHeld && !chromeVisible && !showSmartScrollSheet
+                    !autoScrollPaused && !autoScrollHeld && !gazeAwayState && !chromeVisible && !showSmartScrollSheet
                 ) {
                     try {
                         pagerState.animateScrollToPage(pageIdx + 1)
@@ -522,11 +554,13 @@ fun ReaderScreen(
             var prevConfig = latestSmartConfig
 
             while (autoScrolling) {
-                // Read MutableState directly (not rememberUpdatedState) so pause/hold/user-scroll changes are seen immediately,
+                // Read MutableState directly (not rememberUpdatedState) so pause/hold/gaze/user-scroll changes are seen immediately,
                 // and wait for any active user drag/fling to finish before acquiring MutatorMutex.
-                if (autoScrollPaused || autoScrollHeld || chromeVisible || showSmartScrollSheet || listState.isScrollInProgress) {
+                if (autoScrollPaused || autoScrollHeld || gazeAwayState || chromeVisible || showSmartScrollSheet || listState.isScrollInProgress) {
                     if (autoScrollHeld && autoScrollZone != ScrollPaceZone.Hold) {
                         autoScrollZone = ScrollPaceZone.Hold
+                    } else if (!autoScrollHeld && gazeAwayState && autoScrollZone != ScrollPaceZone.Away) {
+                        autoScrollZone = ScrollPaceZone.Away
                     }
                     delay(48L)
                     continue
@@ -536,7 +570,7 @@ fun ReaderScreen(
                     // while subPixelOffset drives GPU translationY for buttery native 90/120/144Hz sub-pixel motion.
                     listState.scroll(MutatePriority.Default) {
                         var prevFrameNanos = 0L
-                        while (autoScrolling && !autoScrollPaused && !autoScrollHeld && !chromeVisible && !showSmartScrollSheet) {
+                        while (autoScrolling && !autoScrollPaused && !autoScrollHeld && !gazeAwayState && !chromeVisible && !showSmartScrollSheet) {
                             val nowNanos = withFrameNanos { it }
                             val dtSec = if (prevFrameNanos == 0L) {
                                 0f
@@ -565,8 +599,8 @@ fun ReaderScreen(
                                     val info = listState.layoutInfo
                                     val vpStart = info.viewportStartOffset.toFloat()
                                     val vpH = (info.viewportEndOffset - info.viewportStartOffset).toFloat().coerceAtLeast(1f)
-                                    val focusTop = vpStart + vpH * 0.15f
-                                    val focusBottom = vpStart + vpH * 0.80f
+                                    val focusTop = vpStart + vpH * cfgNow.focusTopInset
+                                    val focusBottom = vpStart + vpH * cfgNow.focusBottomFraction
                                     val curStrips = latestStrips
                                     val slices = ArrayList<FocusSlice>(4)
                                     for (item in info.visibleItemsInfo) {
@@ -1052,6 +1086,16 @@ fun ReaderScreen(
                     )
                 }
 
+                // Non-interactive Focus Zone border guide lines (while Smart Scroll guide is enabled or tuning borders)
+                if (!isPagedMode &&
+                    ((autoScrolling && settings.smartAutoScroll && settings.smartScroll.showFocusGuide) || showSmartScrollSheet)
+                ) {
+                    FocusZoneGuideOverlay(
+                        topInset = settings.smartScroll.focusTopInset,
+                        bottomInset = settings.smartScroll.focusBottomInset,
+                    )
+                }
+
                 // Subtle persistent thin reading progress bar + chapter read % pill when chrome is hidden
                 if (settings.showProgressBar && !chromeVisible) {
                     LinearProgressIndicator(
@@ -1094,6 +1138,7 @@ fun ReaderScreen(
                         smart = settings.smartAutoScroll,
                         held = autoScrollHeld,
                         paceZone = autoScrollZone,
+                        gazeStatus = gazeStatus,
                         onTogglePause = { autoScrollPaused = !autoScrollPaused },
                         onToggleSmart = {
                             viewModel.updateSettings { it.copy(smartAutoScroll = !it.smartAutoScroll) }
@@ -1575,6 +1620,7 @@ fun ReaderScreen(
     if (showSmartScrollSheet) {
         SmartScrollSettingsSheet(
             config = settings.smartScroll,
+            gazeStatus = gazeStatus,
             onUpdate = { transform ->
                 viewModel.updateSettings { cur -> cur.copy(smartScroll = transform(cur.smartScroll).coerced()) }
             },
@@ -2197,41 +2243,43 @@ private fun ReaderSettingsSheet(
                         style = MaterialTheme.typography.labelSmall,
                         color = AsuraTextSubtle,
                     )
-                    Spacer(Modifier.height(8.dp))
-                    val sc = settings.smartScroll
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(AsuraSurfaceHigh)
-                            .border(1.dp, AsuraOutline, RoundedCornerShape(10.dp))
-                            .clickable(onClick = onOpenSmartSettings)
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text(
-                                text = "Customize Smart Scroll states",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White,
-                            )
-                            Text(
-                                text = "Skip ${formatMultiplier(sc.skipMultiplier)} · Art ${formatMultiplier(sc.artMultiplier)} · Light ${formatMultiplier(sc.lightMultiplier)} · Read ${formatMultiplier(sc.readMultiplier)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = AsuraAccent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.NavigateNext,
-                            contentDescription = "Customize Smart Scroll states",
-                            tint = AsuraTextMuted,
-                            modifier = Modifier.size(18.dp),
+                }
+                Spacer(Modifier.height(8.dp))
+                val sc = settings.smartScroll
+                val activePct = ((1f - sc.focusTopInset - sc.focusBottomInset) * 100f).toInt().coerceIn(20, 100)
+                val gazeLabel = if (sc.gazePauseEnabled) "Gaze ON" else "Gaze OFF"
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(AsuraSurfaceHigh)
+                        .border(1.dp, AsuraOutline, RoundedCornerShape(10.dp))
+                        .clickable(onClick = onOpenSmartSettings)
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = "Smart Scroll, Focus Zone & Gaze",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                        )
+                        Text(
+                            text = "Zone $activePct% · $gazeLabel · Skip ${formatMultiplier(sc.skipMultiplier)} · Read ${formatMultiplier(sc.readMultiplier)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AsuraAccent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.NavigateNext,
+                        contentDescription = "Customize Smart Scroll states",
+                        tint = AsuraTextMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(
