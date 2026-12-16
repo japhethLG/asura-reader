@@ -52,6 +52,7 @@ import app.asura.reader.data.update.ReleaseInfo
 import app.asura.reader.data.update.Updates
 import app.asura.reader.data.work.ChapterChecker
 import app.asura.reader.data.work.DailyTokenClaimer
+import app.asura.reader.data.work.DailyTokenTrigger
 import app.asura.reader.ui.account.AsuraAccountMenuDialog
 import app.asura.reader.ui.account.ForYouScreen
 import app.asura.reader.ui.account.HistoryScreen
@@ -162,7 +163,11 @@ fun AppNav() {
                 }
                 scope.launch {
                     DailyTokenClaimer.syncSchedule(context)
-                    val claimed = DailyTokenClaimer.claimIfEligible(context, force = false, notifyIfClaimed = false)
+                    val claimed = DailyTokenClaimer.claimIfEligible(
+                        context = context,
+                        trigger = DailyTokenTrigger.APP_RESUME,
+                        notifyIfClaimed = false,
+                    )
                     if (claimed?.justClaimed == true) {
                         appSnackbarHost.showSnackbar("Daily token claimed! (+1 · Balance: ${claimed.balance} tokens)")
                     }
@@ -310,7 +315,10 @@ fun AppNav() {
                         nav.popBackStack()
                         scope.launch {
                             DailyTokenClaimer.syncSchedule(context)
-                            val claimed = DailyTokenClaimer.claimIfEligible(context, force = false)
+                            val claimed = DailyTokenClaimer.claimIfEligible(
+                                context = context,
+                                trigger = DailyTokenTrigger.APP_RESUME,
+                            )
                             if (claimed?.justClaimed == true) {
                                 appSnackbarHost.showSnackbar("Daily token claimed! (+1 · Balance: ${claimed.balance} tokens)")
                             }

@@ -3,6 +3,7 @@ package app.asura.reader.data.remote
 import app.asura.reader.data.local.ChapterRow
 import app.asura.reader.data.local.SeriesRow
 import app.asura.reader.data.work.DailyTokenPolicy
+import app.asura.reader.data.work.DailyTokenTrigger
 import app.asura.reader.data.work.DynamicUpdatePlanner
 import app.asura.reader.ui.common.CommentRichText
 import app.asura.reader.data.work.NewChapterDetector
@@ -351,14 +352,31 @@ class HomeAndReaderFeaturesTest {
 
         // Signed out -> never claim
         assertFalse(DailyTokenPolicy.shouldAttemptClaim(signedIn = false, autoClaimEnabled = true, lastClaimUtcDay = "", todayUtcDay = today))
-        // Disabled -> skip unless forced
-        assertFalse(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = false, lastClaimUtcDay = "", todayUtcDay = today))
-        assertTrue(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = false, lastClaimUtcDay = "", todayUtcDay = today, force = true))
-        // Already claimed today -> skip unless forced
-        assertFalse(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = true, lastClaimUtcDay = today, todayUtcDay = today))
-        assertTrue(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = true, lastClaimUtcDay = today, todayUtcDay = today, force = true))
-        // Next UTC day rollover -> eligible automatically!
-        assertTrue(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = true, lastClaimUtcDay = today, todayUtcDay = tomorrow))
+        // Default onlyOnRead=true -> skips APP_RESUME & BACKGROUND, runs on CHAPTER_READ
+        assertFalse(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = true, onlyOnRead = true, lastClaimUtcDay = "", todayUtcDay = today, trigger = DailyTokenTrigger.APP_RESUME))
+        assertFalse(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = true, onlyOnRead = true, lastClaimUtcDay = "", todayUtcDay = today, trigger = DailyTokenTrigger.BACKGROUND))
+        assertTrue(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = true, onlyOnRead = true, lastClaimUtcDay = "", todayUtcDay = today, trigger = DailyTokenTrigger.CHAPTER_READ))
+        // Disabled -> skip unless manual
+        assertFalse(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = false, lastClaimUtcDay = "", todayUtcDay = today, trigger = DailyTokenTrigger.CHAPTER_READ))
+        assertTrue(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = false, lastClaimUtcDay = "", todayUtcDay = today, trigger = DailyTokenTrigger.MANUAL))
+        // token_features_disabled -> never hit API in background/resume; only re-check on CHAPTER_READ or MANUAL
+        assertFalse(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = true, onlyOnRead = false, tokenFeaturesDisabled = true, lastClaimUtcDay = "", todayUtcDay = today, trigger = DailyTokenTrigger.BACKGROUND))
+        assertFalse(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = true, onlyOnRead = false, tokenFeaturesDisabled = true, lastClaimUtcDay = "", todayUtcDay = today, trigger = DailyTokenTrigger.APP_RESUME))
+        assertTrue(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = true, onlyOnRead = true, tokenFeaturesDisabled = true, lastClaimUtcDay = "", todayUtcDay = today, trigger = DailyTokenTrigger.CHAPTER_READ))
+        // Premium or unverified email -> skip automatic claims
+        assertFalse(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = true, hasPremium = true, lastClaimUtcDay = "", todayUtcDay = today, trigger = DailyTokenTrigger.CHAPTER_READ))
+        assertFalse(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = true, emailVerified = false, lastClaimUtcDay = "", todayUtcDay = today, trigger = DailyTokenTrigger.CHAPTER_READ))
+        // Already claimed today -> skip unless manual; next UTC day -> eligible again
+        assertFalse(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = true, lastClaimUtcDay = today, todayUtcDay = today, trigger = DailyTokenTrigger.CHAPTER_READ))
+        assertTrue(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = true, lastClaimUtcDay = today, todayUtcDay = tomorrow, trigger = DailyTokenTrigger.CHAPTER_READ))
+        assertTrue(DailyTokenPolicy.isDisabledError("Token features are unavailable for this account"))
+
+        // Parses token_features_disabled and email_verified_at from /api/auth/refresh
+        val disabledSession = AsuraClient.parseAuthRefresh(
+            """{"data":{"access_token":"tok","refresh_token":"ref","user":{"id":9,"username":"reader","email":"r@e.com","role":"user","token_features_disabled":true,"email_verified_at":null}}}""",
+        )
+        assertTrue(disabledSession.tokenFeaturesDisabled)
+        assertFalse(disabledSession.emailVerified)
     }
 
     @Test

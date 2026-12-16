@@ -15,6 +15,8 @@ data class AccountSession(
     val role: String,
     val hasPremium: Boolean,
     val syncedAt: Long = 0L,
+    val tokenFeaturesDisabled: Boolean = false,
+    val emailVerified: Boolean = true,
 )
 
 class AccountPrefs(context: Context) {
@@ -39,6 +41,8 @@ class AccountPrefs(context: Context) {
             role = prefs.getString(KEY_ROLE, null).orEmpty(),
             hasPremium = prefs.getBoolean(KEY_PREMIUM, false),
             syncedAt = prefs.getLong(KEY_SYNCED_AT, 0L),
+            tokenFeaturesDisabled = prefs.getBoolean(KEY_TOKEN_DISABLED, false),
+            emailVerified = prefs.getBoolean(KEY_EMAIL_VERIFIED, true),
         )
     }
 
@@ -54,6 +58,8 @@ class AccountPrefs(context: Context) {
             .putString(KEY_ROLE, session.role)
             .putBoolean(KEY_PREMIUM, session.hasPremium)
             .putLong(KEY_SYNCED_AT, session.syncedAt)
+            .putBoolean(KEY_TOKEN_DISABLED, session.tokenFeaturesDisabled)
+            .putBoolean(KEY_EMAIL_VERIFIED, session.emailVerified)
             .apply()
     }
 
@@ -77,5 +83,7 @@ class AccountPrefs(context: Context) {
         private const val KEY_ROLE = "role"
         private const val KEY_PREMIUM = "has_premium"
         private const val KEY_SYNCED_AT = "synced_at"
+        private const val KEY_TOKEN_DISABLED = "token_features_disabled"
+        private const val KEY_EMAIL_VERIFIED = "email_verified"
     }
 }

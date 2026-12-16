@@ -77,6 +77,7 @@ import app.asura.reader.data.Graph
 import app.asura.reader.data.local.AccountSession
 import app.asura.reader.data.work.DailyTokenClaimer
 import app.asura.reader.data.work.DailyTokenPolicy
+import app.asura.reader.data.work.DailyTokenTrigger
 import app.asura.reader.ui.common.AsuraSiteLogo
 import app.asura.reader.ui.theme.AsuraAccent
 import app.asura.reader.ui.theme.AsuraBg
@@ -272,8 +273,9 @@ fun AsuraAccountMenuDialog(
 
                     HorizontalDivider(color = AsuraOutline.copy(alpha = 0.6f))
 
-                    // Daily Free Token strip (when signed in)
-                    if (account != null) {
+                    // Daily Free Token strip (hidden for active Premium/Mythic/Staff like website)
+                    if (account != null && !account!!.hasPremium) {
+                        val acc = account!!
                         val claimedToday = appSettings.lastTokenClaimUtcDay == DailyTokenPolicy.utcDayKey()
                         val balance = appSettings.lastKnownTokenBalance.coerceAtLeast(0)
                         Row(
@@ -290,7 +292,7 @@ fun AsuraAccountMenuDialog(
                             Icon(
                                 imageVector = Icons.Default.MonetizationOn,
                                 contentDescription = null,
-                                tint = AsuraGold,
+                                tint = if (acc.tokenFeaturesDisabled) AsuraTextSubtle else AsuraGold,
                                 modifier = Modifier.size(20.dp),
                             )
                             Column(modifier = Modifier.weight(1f)) {
@@ -301,41 +303,57 @@ fun AsuraAccountMenuDialog(
                                     fontSize = 13.sp,
                                 )
                                 Text(
-                                    text = if (claimedToday) {
-                                        "Daily token claimed · Auto-claim ${if (appSettings.autoClaimDailyToken) "ON" else "OFF"}"
-                                    } else {
-                                        "Daily free token ready to claim"
+                                    text = when {
+                                        acc.tokenFeaturesDisabled -> "Paused · Read a chapter to unlock"
+                                        !acc.emailVerified -> "Verify your email to claim daily tokens"
+                                        claimedToday -> "Claimed today · Auto-claim ${if (appSettings.autoClaimDailyToken) "ON" else "OFF"}"
+                                        appSettings.autoClaimDailyToken && appSettings.dailyTokenOnlyOnRead ->
+                                            "Auto-claims after reading a chapter"
+                                        else -> "Daily free token ready to claim"
                                     },
-                                    color = if (claimedToday) Color(0xFF4ADE80) else AsuraTextMuted,
+                                    color = when {
+                                        claimedToday && !acc.tokenFeaturesDisabled -> Color(0xFF4ADE80)
+                                        acc.tokenFeaturesDisabled || !acc.emailVerified -> AsuraTextSubtle
+                                        else -> AsuraTextMuted
+                                    },
                                     fontSize = 11.sp,
                                 )
                             }
-                            if (claimedToday) {
+                            if (claimedToday && !acc.tokenFeaturesDisabled) {
                                 Icon(
                                     imageVector = Icons.Default.CheckCircle,
                                     contentDescription = "Claimed today",
                                     tint = Color(0xFF4ADE80),
                                     modifier = Modifier.size(20.dp),
                                 )
-                            } else {
+                            } else if (acc.emailVerified) {
                                 Button(
                                     enabled = !claimingToken,
                                     onClick = {
                                         claimingToken = true
                                         scope.launch {
-                                            DailyTokenClaimer.claimIfEligible(context, force = true)
+                                            DailyTokenClaimer.claimIfEligible(
+                                                context = context,
+                                                trigger = DailyTokenTrigger.MANUAL,
+                                            )
                                             claimingToken = false
                                         }
                                     },
                                     shape = RoundedCornerShape(8.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = AsuraPurple),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (acc.tokenFeaturesDisabled) AsuraSurfaceHigh else AsuraPurple,
+                                    ),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                                     modifier = Modifier.height(32.dp),
                                 ) {
                                     if (claimingToken) {
                                         CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = Color.White)
                                     } else {
-                                        Text("Claim", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            text = if (acc.tokenFeaturesDisabled) "Re-check" else "Claim",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
                                     }
                                 }
                             }

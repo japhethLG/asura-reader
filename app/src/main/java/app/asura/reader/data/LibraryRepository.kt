@@ -196,6 +196,19 @@ class LibraryRepository(
         syncAccountInternal()
     }
 
+    /** Refreshes the stored session via /api/auth/refresh so server flags like token_features_disabled stay current. */
+    suspend fun refreshSessionFlags(): AccountSession? = withContext(Dispatchers.IO) {
+        val current = accountPrefs.current ?: return@withContext null
+        if (current.refreshToken.isBlank()) return@withContext current
+        val refreshed = runCatching { api.refreshSession(current.refreshToken) }.getOrNull()
+        if (refreshed != null) {
+            accountPrefs.save(refreshed.copy(syncedAt = current.syncedAt))
+            refreshed
+        } else {
+            current
+        }
+    }
+
     private suspend fun syncAccountInternal(): SyncSummary {
         val current = accountPrefs.current ?: error("Not signed in")
         val refreshed = if (current.refreshToken.isNotBlank()) {
@@ -364,8 +377,11 @@ class LibraryRepository(
         withContext(Dispatchers.IO) { api.changeEmail(newEmail, password) }
 
     suspend fun fetchAccountSettings(): AccountSettingsState = withContext(Dispatchers.IO) {
-        val username = accountPrefs.current?.username.orEmpty()
-        api.fetchAccountSettings(username)
+        val session = accountPrefs.current
+        api.fetchAccountSettings(
+            username = session?.username.orEmpty(),
+            skipTokenBalance = session?.tokenFeaturesDisabled == true,
+        )
     }
 
     suspend fun setContinueReadingEnabled(enabled: Boolean) =

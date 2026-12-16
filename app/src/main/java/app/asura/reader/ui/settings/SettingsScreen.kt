@@ -76,6 +76,7 @@ import app.asura.reader.data.work.AppNotifications
 import app.asura.reader.data.work.ChapterChecker
 import app.asura.reader.data.work.DailyTokenClaimer
 import app.asura.reader.data.work.DailyTokenPolicy
+import app.asura.reader.data.work.DailyTokenTrigger
 import app.asura.reader.ui.common.AsuraSegmentedTabs
 import app.asura.reader.ui.common.ScreenScaffold
 import app.asura.reader.ui.theme.AsuraAccent
@@ -199,17 +200,25 @@ fun SettingsScreen(
                         Spacer(Modifier.height(6.dp))
 
                         val claimedToday = appSettings.lastTokenClaimUtcDay == DailyTokenPolicy.utcDayKey()
-                        val tokenSubtitle = buildString {
-                            if (session == null) {
-                                append("Sign in to automatically claim 1 free token daily (5 unlocks an early-access chapter)")
-                            } else if (claimedToday) {
+                        val tokenSubtitle = when {
+                            session == null ->
+                                "Sign in to automatically claim 1 free token daily (5 unlocks an early-access chapter)"
+                            session!!.hasPremium ->
+                                "Your Asura+ membership already includes early access"
+                            session!!.tokenFeaturesDisabled ->
+                                "Paused by account flag (token_features_disabled) — read a chapter to re-check"
+                            !session!!.emailVerified ->
+                                "Verify your email on asurascans.com to claim daily tokens"
+                            claimedToday -> buildString {
                                 append("Claimed today")
                                 if (appSettings.lastKnownTokenBalance >= 0) {
                                     append(" · Balance: ${appSettings.lastKnownTokenBalance} tokens")
                                 }
-                            } else {
-                                append("Automatically claims 1 free token daily on app open and in the background")
                             }
+                            appSettings.dailyTokenOnlyOnRead ->
+                                "Claims automatically after you read a chapter (recommended to avoid account flagging)"
+                            else ->
+                                "Claims on app open, chapter read, and in the background"
                         }
                         SwitchSetting(
                             title = "Auto-claim daily token",
@@ -218,25 +227,51 @@ fun SettingsScreen(
                             onCheckedChange = { enabled ->
                                 Graph.appPrefs.update { it.copy(autoClaimDailyToken = enabled) }
                                 DailyTokenClaimer.syncSchedule(context)
-                                if (enabled && session != null) {
-                                    scope.launch {
-                                        val res = DailyTokenClaimer.claimIfEligible(context, force = false)
-                                        if (res?.justClaimed == true) {
-                                            snackbarHostState.showSnackbar("Daily token claimed! Balance: ${res.balance} tokens.")
-                                        }
-                                    }
-                                }
                             },
                         )
 
-                        if (session != null) {
+                        if (appSettings.autoClaimDailyToken && session?.hasPremium != true) {
                             Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "Claim trigger",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = AsuraTextMuted,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            AsuraSegmentedTabs(
+                                options = listOf(
+                                    true to "When reading",
+                                    false to "Background",
+                                ),
+                                selected = appSettings.dailyTokenOnlyOnRead,
+                                onSelect = { onlyOnRead ->
+                                    Graph.appPrefs.update { it.copy(dailyTokenOnlyOnRead = onlyOnRead) }
+                                    DailyTokenClaimer.syncSchedule(context)
+                                },
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = if (appSettings.dailyTokenOnlyOnRead) {
+                                    "Waits until you read a chapter (registers your chapter view first and re-checks token eligibility)."
+                                } else {
+                                    "Also checks on app open and every 6h in the background (skipped automatically if token_features_disabled)."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AsuraTextSubtle,
+                            )
+                        }
+
+                        if (session != null && !session!!.hasPremium) {
+                            Spacer(Modifier.height(8.dp))
                             OutlinedButton(
                                 enabled = !claimingTokenNow,
                                 onClick = {
                                     scope.launch {
                                         claimingTokenNow = true
-                                        val res = DailyTokenClaimer.claimIfEligible(context, force = true)
+                                        val res = DailyTokenClaimer.claimIfEligible(
+                                            context = context,
+                                            trigger = DailyTokenTrigger.MANUAL,
+                                        )
                                         val msg = when {
                                             res == null -> "Sign in to claim your daily token."
                                             res.justClaimed -> "Daily token claimed! (+1 · Balance: ${res.balance} tokens)"
@@ -255,7 +290,13 @@ fun SettingsScreen(
                                     Spacer(Modifier.width(8.dp))
                                     Text("Checking daily token…")
                                 } else {
-                                    Text(if (claimedToday) "Refresh daily token status" else "Claim daily token now")
+                                    Text(
+                                        when {
+                                            session!!.tokenFeaturesDisabled -> "Re-check token eligibility"
+                                            claimedToday -> "Refresh daily token status"
+                                            else -> "Claim daily token now"
+                                        },
+                                    )
                                 }
                             }
                         }

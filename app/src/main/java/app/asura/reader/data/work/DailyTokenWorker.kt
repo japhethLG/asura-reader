@@ -1,5 +1,6 @@
 package app.asura.reader.data.work
 
+import android.app.Application
 import android.content.Context
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -19,7 +20,14 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/** Pure UTC-day claiming gate so JVM tests can verify daily rollover logic cleanly. */
+enum class DailyTokenTrigger {
+    CHAPTER_READ,
+    APP_RESUME,
+    BACKGROUND,
+    MANUAL,
+}
+
+/** Pure UTC-day & account-eligibility claiming policy (JVM-testable). */
 object DailyTokenPolicy {
     private val UTC_DAY = DateTimeFormatter.ISO_LOCAL_DATE.withZone(ZoneOffset.UTC)
 
@@ -28,14 +36,33 @@ object DailyTokenPolicy {
     fun shouldAttemptClaim(
         signedIn: Boolean,
         autoClaimEnabled: Boolean,
+        onlyOnRead: Boolean = true,
+        hasPremium: Boolean = false,
+        emailVerified: Boolean = true,
+        tokenFeaturesDisabled: Boolean = false,
         lastClaimUtcDay: String,
         todayUtcDay: String = utcDayKey(),
-        force: Boolean = false,
+        trigger: DailyTokenTrigger = DailyTokenTrigger.CHAPTER_READ,
     ): Boolean {
         if (!signedIn) return false
-        if (!force && !autoClaimEnabled) return false
-        if (!force && lastClaimUtcDay == todayUtcDay) return false
+        val isManual = trigger == DailyTokenTrigger.MANUAL
+        if (hasPremium && !isManual) return false
+        if (!emailVerified) return false
+        if (!isManual && !autoClaimEnabled) return false
+        if (!isManual && onlyOnRead && trigger != DailyTokenTrigger.CHAPTER_READ) return false
+        if (!isManual && lastClaimUtcDay == todayUtcDay) return false
+        // When token_features_disabled is set, NEVER call /api/tokens/* in background/app-resume.
+        // Only allow a fresh session re-check right after the user actually reads a chapter (or manual tap).
+        if (tokenFeaturesDisabled && trigger != DailyTokenTrigger.CHAPTER_READ && !isManual) {
+            return false
+        }
         return true
+    }
+
+    fun isDisabledError(message: String?): Boolean {
+        if (message.isNullOrBlank()) return false
+        val m = message.lowercase()
+        return "disabled" in m || "unavailable" in m || "403" in m
     }
 }
 
@@ -45,13 +72,13 @@ class DailyTokenWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        (applicationContext as? android.app.Application)?.let(Graph::init)
+        (applicationContext as? Application)?.let(Graph::init)
         val result = DailyTokenClaimer.claimIfEligible(
             context = applicationContext,
-            force = false,
+            trigger = DailyTokenTrigger.BACKGROUND,
             notifyIfClaimed = true,
         )
-        return if (result?.error != null && !result.claimedToday) {
+        return if (result?.error != null && !result.claimedToday && !DailyTokenPolicy.isDisabledError(result.error)) {
             Result.retry()
         } else {
             Result.success()
@@ -65,9 +92,16 @@ object DailyTokenClaimer {
 
     fun syncSchedule(context: Context) {
         val manager = WorkManager.getInstance(context)
-        val signedIn = Graph.accountPrefs.current != null
-        val enabled = Graph.appPrefs.current.autoClaimDailyToken
-        if (!signedIn || !enabled) {
+        val session = Graph.accountPrefs.current
+        val settings = Graph.appPrefs.current
+        val shouldScheduleBackground = session != null &&
+            settings.autoClaimDailyToken &&
+            !settings.dailyTokenOnlyOnRead &&
+            !session.hasPremium &&
+            session.emailVerified &&
+            !session.tokenFeaturesDisabled
+
+        if (!shouldScheduleBackground) {
             manager.cancelUniqueWork(WORK_NAME)
             return
         }
@@ -85,31 +119,65 @@ object DailyTokenClaimer {
     }
 
     /**
-     * Checks whether today's free Asura token is still unclaimed and claims it automatically.
-     * Safe to call on every app resume, sign-in, or background tick: skips network traffic
-     * immediately once already claimed for the current UTC day unless [force] is true.
+     * Checks account eligibility (including `token_features_disabled` and `email_verified`)
+     * and claims today's free Asura token when permitted.
+     *
+     * On [DailyTokenTrigger.CHAPTER_READ] (or [DailyTokenTrigger.MANUAL]), if the account was
+     * previously flagged `token_features_disabled`, refreshes `/api/auth/refresh` first so
+     * newly unlocked token features after reading a chapter are picked up immediately.
      */
     suspend fun claimIfEligible(
         context: Context,
-        force: Boolean = false,
+        trigger: DailyTokenTrigger = DailyTokenTrigger.APP_RESUME,
         notifyIfClaimed: Boolean = false,
     ): DailyTokenStatus? = mutex.withLock {
         val settings = Graph.appPrefs.current
-        val signedIn = Graph.accountPrefs.current != null
+        var session = Graph.accountPrefs.current ?: return@withLock null
         val today = DailyTokenPolicy.utcDayKey()
 
         if (!DailyTokenPolicy.shouldAttemptClaim(
-                signedIn = signedIn,
+                signedIn = true,
                 autoClaimEnabled = settings.autoClaimDailyToken,
+                onlyOnRead = settings.dailyTokenOnlyOnRead,
+                hasPremium = session.hasPremium,
+                emailVerified = session.emailVerified,
+                tokenFeaturesDisabled = session.tokenFeaturesDisabled,
                 lastClaimUtcDay = settings.lastTokenClaimUtcDay,
                 todayUtcDay = today,
-                force = force,
+                trigger = trigger,
             )
         ) {
             return@withLock null
         }
 
         return@withLock withContext(Dispatchers.IO) {
+            // If previously flagged token_features_disabled, refresh session right after chapter read
+            // (or manual tap) to check whether the server has re-enabled token features.
+            if (session.tokenFeaturesDisabled || trigger == DailyTokenTrigger.MANUAL) {
+                session = Graph.repo.refreshSessionFlags() ?: session
+            }
+
+            if (session.tokenFeaturesDisabled) {
+                syncSchedule(context)
+                return@withContext DailyTokenStatus(
+                    claimedToday = false,
+                    balance = settings.lastKnownTokenBalance.coerceAtLeast(0),
+                    justClaimed = false,
+                    error = "Token features are currently paused on this account. Keep reading chapters to unlock.",
+                )
+            }
+            if (!session.emailVerified) {
+                return@withContext DailyTokenStatus(
+                    claimedToday = false,
+                    balance = settings.lastKnownTokenBalance.coerceAtLeast(0),
+                    justClaimed = false,
+                    error = "Verify your email on asurascans.com to claim daily tokens.",
+                )
+            }
+            if (session.hasPremium && trigger != DailyTokenTrigger.MANUAL) {
+                return@withContext null
+            }
+
             runCatching { Graph.repo.claimDailyTokenIfNeeded() }
                 .fold(
                     onSuccess = { status ->
@@ -134,11 +202,16 @@ object DailyTokenClaimer {
                         status
                     },
                     onFailure = { err ->
+                        val msg = err.message ?: "Could not claim daily token."
+                        if (DailyTokenPolicy.isDisabledError(msg)) {
+                            Graph.accountPrefs.save(session.copy(tokenFeaturesDisabled = true))
+                            syncSchedule(context)
+                        }
                         DailyTokenStatus(
                             claimedToday = false,
                             balance = settings.lastKnownTokenBalance.coerceAtLeast(0),
                             justClaimed = false,
-                            error = err.message ?: "Could not claim daily token.",
+                            error = msg,
                         )
                     },
                 )

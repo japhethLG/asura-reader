@@ -19,6 +19,7 @@ data class AppSettings(
     val nextAdaptiveMinutes: Int = 90,
     val nextUnlockCheckAt: Long = 0L,
     val autoClaimDailyToken: Boolean = true,
+    val dailyTokenOnlyOnRead: Boolean = true,
     val notifyDailyToken: Boolean = true,
     val lastTokenClaimUtcDay: String = "",
     val lastTokenClaimAt: Long = 0L,
@@ -47,6 +48,7 @@ class AppPrefs(context: Context) {
         nextAdaptiveMinutes = prefs.getInt(KEY_NEXT_ADAPTIVE_MIN, 90),
         nextUnlockCheckAt = prefs.getLong(KEY_NEXT_UNLOCK_AT, 0L),
         autoClaimDailyToken = prefs.getBoolean(KEY_AUTO_CLAIM_TOKEN, true),
+        dailyTokenOnlyOnRead = prefs.getBoolean(KEY_DAILY_TOKEN_ON_READ, true),
         notifyDailyToken = prefs.getBoolean(KEY_NOTIFY_DAILY_TOKEN, true),
         lastTokenClaimUtcDay = prefs.getString(KEY_LAST_TOKEN_CLAIM_DAY, "").orEmpty(),
         lastTokenClaimAt = prefs.getLong(KEY_LAST_TOKEN_CLAIM_AT, 0L),
@@ -70,6 +72,7 @@ class AppPrefs(context: Context) {
             .putInt(KEY_NEXT_ADAPTIVE_MIN, next.nextAdaptiveMinutes)
             .putLong(KEY_NEXT_UNLOCK_AT, next.nextUnlockCheckAt)
             .putBoolean(KEY_AUTO_CLAIM_TOKEN, next.autoClaimDailyToken)
+            .putBoolean(KEY_DAILY_TOKEN_ON_READ, next.dailyTokenOnlyOnRead)
             .putBoolean(KEY_NOTIFY_DAILY_TOKEN, next.notifyDailyToken)
             .putString(KEY_LAST_TOKEN_CLAIM_DAY, next.lastTokenClaimUtcDay)
             .putLong(KEY_LAST_TOKEN_CLAIM_AT, next.lastTokenClaimAt)
@@ -93,6 +96,7 @@ class AppPrefs(context: Context) {
         private const val KEY_NEXT_ADAPTIVE_MIN = "next_adaptive_min"
         private const val KEY_NEXT_UNLOCK_AT = "next_unlock_at"
         private const val KEY_AUTO_CLAIM_TOKEN = "auto_claim_daily_token"
+        private const val KEY_DAILY_TOKEN_ON_READ = "daily_token_only_on_read"
         private const val KEY_NOTIFY_DAILY_TOKEN = "notify_daily_token"
         private const val KEY_LAST_TOKEN_CLAIM_DAY = "last_token_claim_utc_day"
         private const val KEY_LAST_TOKEN_CLAIM_AT = "last_token_claim_at"

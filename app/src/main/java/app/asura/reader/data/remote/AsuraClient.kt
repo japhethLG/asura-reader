@@ -554,7 +554,7 @@ class AsuraClient(
         authedMutation("POST", "$base/api/me/change-email", body)
     }
 
-    fun fetchAccountSettings(username: String): AccountSettingsState {
+    fun fetchAccountSettings(username: String, skipTokenBalance: Boolean = false): AccountSettingsState {
         val continueEnabled = runCatching {
             val o = json.parseToJsonElement(get("$base/api/me/continue-reading/setting")).jsonObject
             (o.obj("data") ?: o).bool("enabled")
@@ -601,10 +601,14 @@ class AsuraClient(
             }
         }.getOrDefault(emptyList())
 
-        val tokens = runCatching {
-            val o = json.parseToJsonElement(get("$base/api/tokens/balance")).jsonObject
-            (o.obj("data") ?: o).number("balance").toInt()
-        }.getOrDefault(0)
+        val tokens = if (skipTokenBalance) {
+            0
+        } else {
+            runCatching {
+                val o = json.parseToJsonElement(get("$base/api/tokens/balance")).jsonObject
+                (o.obj("data") ?: o).number("balance").toInt()
+            }.getOrDefault(0)
+        }
 
         val shards = runCatching {
             val o = json.parseToJsonElement(get("$base/api/shards/balance")).jsonObject
@@ -961,8 +965,17 @@ class AsuraClient(
             refreshToken: String,
         ): AccountSession {
             val role = user.string("role")
+            val roleLower = role.lowercase()
             val premium = user.bool("has_active_subscription") ||
-                role.lowercase() in setOf("premium", "mythic", "staff", "moderator", "uploader", "admin")
+                roleLower in setOf("premium", "mythic", "staff", "moderator", "uploader", "admin")
+            val flags = user.obj("flags")
+            val hasVerifiedAt = user.string("email_verified_at").isNotBlank()
+            val emailVerified = when {
+                flags != null && "email_verified" in flags -> flags.bool("email_verified")
+                "email_verified_at" in user -> hasVerifiedAt
+                else -> true
+            } || roleLower in setOf("basic", "premium", "mythic", "staff", "moderator", "uploader", "admin")
+            val tokenDisabled = user.bool("token_features_disabled")
             return AccountSession(
                 accessToken = accessToken,
                 refreshToken = refreshToken,
@@ -972,6 +985,8 @@ class AsuraClient(
                 avatarUrl = user.string("profile_picture_url").ifBlank { user.string("profile_picture") },
                 role = role,
                 hasPremium = premium,
+                tokenFeaturesDisabled = tokenDisabled,
+                emailVerified = emailVerified,
             )
         }
 

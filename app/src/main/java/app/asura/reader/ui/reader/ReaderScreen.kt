@@ -289,6 +289,22 @@ fun ReaderScreen(
         }
     }
 
+    // Trigger automatic daily token claim naturally after the user opens and reads a chapter
+    // (runs after markChapterRead / POST /api/views/chapter registers real reading activity).
+    LaunchedEffect(viewModel.loading, viewModel.chapterId) {
+        if (!viewModel.loading && viewModel.error == null && viewModel.chapterId > 0L) {
+            delay(4_000)
+            val result = app.asura.reader.data.work.DailyTokenClaimer.claimIfEligible(
+                context = context,
+                trigger = app.asura.reader.data.work.DailyTokenTrigger.CHAPTER_READ,
+                notifyIfClaimed = false,
+            )
+            if (result?.justClaimed == true) {
+                reportToast = "Daily token claimed! (+1 · ${result.balance}/5 tokens)"
+            }
+        }
+    }
+
     // Auto-dismiss "Continued where you left off" toast
     LaunchedEffect(showResumeToast) {
         if (showResumeToast) {
