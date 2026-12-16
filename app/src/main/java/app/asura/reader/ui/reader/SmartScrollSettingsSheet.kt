@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import app.asura.reader.data.reader.GazeAttentionController
 import app.asura.reader.data.reader.GazeAttentionStatus
+import app.asura.reader.data.reader.GazeEngine
 import app.asura.reader.data.reader.GazeScanRate
 import app.asura.reader.data.reader.ScrollPaceZone
 import app.asura.reader.data.reader.SmartScrollConfig
@@ -374,6 +375,39 @@ fun SmartScrollSettingsSheet(
                 }
 
                 if (config.gazePauseEnabled) {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(
+                            text = "Detection Engine",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = AsuraTextMuted,
+                        )
+                        AsuraSegmentedTabs(
+                            options = GazeEngine.entries.map { it to it.label },
+                            selected = config.gazeEngine,
+                            onSelect = { engine -> onUpdate { it.copy(gazeEngine = engine) } },
+                        )
+                        Text(
+                            text = when (config.gazeEngine) {
+                                GazeEngine.MlKit -> "Fast & lightest battery — tracks head turn and closed eyes."
+                                GazeEngine.MediaPipe -> "478-landmark iris & blendshapes — also detects eyeball glances even if your head stays still."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AsuraTextSubtle,
+                        )
+                    }
+                    if (config.gazeEngine == GazeEngine.MediaPipe) {
+                        LabeledValueSlider(
+                            label = "Eye gaze tolerance",
+                            valueLabel = "${(config.gazeEyeThreshold * 100f).roundToInt()}%",
+                            subtitle = "Lower pauses on smaller sideways/upward eye glances; higher allows wider screen scanning",
+                            value = config.gazeEyeThreshold,
+                            range = 0.35f..0.80f,
+                            onChange = { v ->
+                                val snapped = snapStep(v).coerceIn(0.35f, 0.80f)
+                                onUpdate { it.copy(gazeEyeThreshold = snapped) }
+                            },
+                        )
+                    }
                     LabeledValueSlider(
                         label = "Away pause delay",
                         valueLabel = String.format(Locale.US, "%.1fs", config.gazeAwayDelayMs / 1000f),

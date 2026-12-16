@@ -27,7 +27,7 @@ android {
 
     defaultConfig {
         applicationId = "app.asura.reader"
-        minSdk = 26
+        minSdk = 28
         targetSdk = 36
         versionCode = commits
         versionName = "0.$commits"
@@ -81,10 +81,18 @@ android {
 
     packaging {
         resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}")
-        // Compress native .so libs inside the standalone OTA APK (extracted on install).
+        // Compress native .so and .dex inside the standalone OTA APK (extracted on install).
         jniLibs {
             useLegacyPackaging = true
         }
+        dex {
+            useLegacyPackaging = true
+        }
+    }
+
+    androidResources {
+        // MediaPipe FaceLandmarker memory-maps .task assets via AssetFileDescriptor.
+        noCompress += "task"
     }
 }
 
@@ -115,6 +123,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.12.0")
     implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("com.google.mlkit:face-detection:16.1.7")
+    implementation("com.google.mediapipe:tasks-vision:1.4.0")
     implementation("androidx.camera:camera-core:1.4.2")
     implementation("androidx.camera:camera-camera2:1.4.2")
     implementation("androidx.camera:camera-lifecycle:1.4.2")

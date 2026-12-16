@@ -30,6 +30,12 @@ enum class ScrollPaceZone(val label: String) {
     Fixed("Fixed"),
 }
 
+/** On-device inference backend for Gaze Pause: fast head+eyes (ML Kit) or full iris/eye-gaze (MediaPipe). */
+enum class GazeEngine(val label: String) {
+    MlKit("ML Kit (Head)"),
+    MediaPipe("MediaPipe (Eyes)"),
+}
+
 /** Front-camera sampling cadence for on-device Gaze Pause (power vs. responsiveness). */
 enum class GazeScanRate(
     val label: String,
@@ -64,8 +70,10 @@ data class SmartScrollConfig(
     val holdToPause: Boolean = true,     // Press-and-hold anywhere to pause (Hold state)
     val transition: SmartTransitionPace = SmartTransitionPace.Balanced,
     val gazePauseEnabled: Boolean = false,
+    val gazeEngine: GazeEngine = GazeEngine.MlKit,
     val gazeAwayDelayMs: Int = 900,           // 400..2500ms before entering Away state
     val gazeAngleThresholdDeg: Int = 25,      // 15..40 deg max head yaw tolerance
+    val gazeEyeThreshold: Float = 0.55f,      // 0.35..0.80 max eye-gaze deflection (MediaPipe)
     val gazePauseEyesClosed: Boolean = true,  // Pause when both eyes stay closed
     val gazeScanRate: GazeScanRate = GazeScanRate.Balanced,
     val gazeDarkRoomFallback: Boolean = true, // Keep scrolling if room is too dark to detect face
@@ -89,6 +97,7 @@ data class SmartScrollConfig(
             focusBottomInset = bottom,
             gazeAwayDelayMs = gazeAwayDelayMs.coerceIn(400, 2500),
             gazeAngleThresholdDeg = gazeAngleThresholdDeg.coerceIn(15, 40),
+            gazeEyeThreshold = gazeEyeThreshold.coerceIn(0.35f, 0.80f),
             gazeLowBatteryPercent = if (gazeLowBatteryPercent <= 0) 0 else gazeLowBatteryPercent.coerceIn(10, 50),
         )
     }

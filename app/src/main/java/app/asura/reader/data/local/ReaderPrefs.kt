@@ -1,6 +1,7 @@
 package app.asura.reader.data.local
 
 import android.content.Context
+import app.asura.reader.data.reader.GazeEngine
 import app.asura.reader.data.reader.GazeScanRate
 import app.asura.reader.data.reader.SmartScrollConfig
 import app.asura.reader.data.reader.SmartTransitionPace
@@ -68,6 +69,9 @@ class ReaderPrefs(context: Context) {
         val scanRateName = prefs.getString(KEY_GAZE_SCAN_RATE, GazeScanRate.Balanced.name)
         val scanRate = GazeScanRate.entries.firstOrNull { it.name == scanRateName }
             ?: GazeScanRate.Balanced
+        val gazeEngineName = prefs.getString(KEY_GAZE_ENGINE, GazeEngine.MlKit.name)
+        val gazeEngine = GazeEngine.entries.firstOrNull { it.name == gazeEngineName }
+            ?: GazeEngine.MlKit
         val smartScroll = SmartScrollConfig(
             skipMultiplier = prefs.getFloat(KEY_SMART_SKIP_MULT, 2.75f),
             artMultiplier = prefs.getFloat(KEY_SMART_ART_MULT, 1.35f),
@@ -80,8 +84,10 @@ class ReaderPrefs(context: Context) {
             holdToPause = prefs.getBoolean(KEY_SMART_HOLD_PAUSE, true),
             transition = transition,
             gazePauseEnabled = prefs.getBoolean(KEY_GAZE_ENABLED, false),
+            gazeEngine = gazeEngine,
             gazeAwayDelayMs = prefs.getInt(KEY_GAZE_AWAY_DELAY_MS, 900),
             gazeAngleThresholdDeg = prefs.getInt(KEY_GAZE_ANGLE_DEG, 25),
+            gazeEyeThreshold = prefs.getFloat(KEY_GAZE_EYE_THRESHOLD, 0.55f),
             gazePauseEyesClosed = prefs.getBoolean(KEY_GAZE_EYES_CLOSED, true),
             gazeScanRate = scanRate,
             gazeDarkRoomFallback = prefs.getBoolean(KEY_GAZE_DARK_FALLBACK, true),
@@ -136,8 +142,10 @@ class ReaderPrefs(context: Context) {
             .putBoolean(KEY_SMART_HOLD_PAUSE, sc.holdToPause)
             .putString(KEY_SMART_TRANSITION, sc.transition.name)
             .putBoolean(KEY_GAZE_ENABLED, sc.gazePauseEnabled)
+            .putString(KEY_GAZE_ENGINE, sc.gazeEngine.name)
             .putInt(KEY_GAZE_AWAY_DELAY_MS, sc.gazeAwayDelayMs)
             .putInt(KEY_GAZE_ANGLE_DEG, sc.gazeAngleThresholdDeg)
+            .putFloat(KEY_GAZE_EYE_THRESHOLD, sc.gazeEyeThreshold)
             .putBoolean(KEY_GAZE_EYES_CLOSED, sc.gazePauseEyesClosed)
             .putString(KEY_GAZE_SCAN_RATE, sc.gazeScanRate.name)
             .putBoolean(KEY_GAZE_DARK_FALLBACK, sc.gazeDarkRoomFallback)
@@ -173,8 +181,10 @@ class ReaderPrefs(context: Context) {
         private const val KEY_SMART_HOLD_PAUSE = "smart_hold_pause"
         private const val KEY_SMART_TRANSITION = "smart_transition"
         private const val KEY_GAZE_ENABLED = "gaze_pause_enabled"
+        private const val KEY_GAZE_ENGINE = "gaze_engine"
         private const val KEY_GAZE_AWAY_DELAY_MS = "gaze_away_delay_ms"
         private const val KEY_GAZE_ANGLE_DEG = "gaze_angle_deg"
+        private const val KEY_GAZE_EYE_THRESHOLD = "gaze_eye_threshold"
         private const val KEY_GAZE_EYES_CLOSED = "gaze_eyes_closed"
         private const val KEY_GAZE_SCAN_RATE = "gaze_scan_rate"
         private const val KEY_GAZE_DARK_FALLBACK = "gaze_dark_fallback"

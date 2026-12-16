@@ -19,6 +19,12 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import com.google.mediapipe.framework.image.BitmapImageBuilder
+import com.google.mediapipe.tasks.core.BaseOptions
+import com.google.mediapipe.tasks.vision.core.ImageProcessingOptions
+import com.google.mediapipe.tasks.vision.core.RunningMode
+import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
+import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.Face
 import com.google.mlkit.vision.face.FaceDetection
@@ -29,6 +35,8 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.sqrt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -51,13 +59,66 @@ data class GazeFrameSample(
     val pitchDeg: Float = 0f,
     val leftEyeOpen: Float? = null,
     val rightEyeOpen: Float? = null,
+    val eyeGazeOffCenter: Float = 0f, // 0..1 eye-gaze deflection from MediaPipe blendshapes (0 for ML Kit)
     val avgLuma: Float = 128f,
     val nowMs: Long = 0L,
 )
 
 /**
- * Pure-JVM debounced attention evaluator for ML Kit Face Detection samples.
- * Handles head yaw/pitch tolerance, eyes-closed pause, blink debouncing, and dark-room fallback.
+ * Pure-JVM geometry & blendshape helpers for MediaPipe Face Landmarker results.
+ */
+object MediaPipeGazeMath {
+    private const val RAD_TO_DEG = 57.2957795f
+
+    /**
+     * Extracts (yawDeg, pitchDeg) in degrees from MediaPipe's 4x4 facial transformation matrix.
+     * Auto-detects column-major vs row-major storage using translation entries.
+     */
+    fun extractYawPitchDeg(matrix: FloatArray): Pair<Float, Float> {
+        if (matrix.size < 16) return 0f to 0f
+        val colMajor = abs(matrix[14]) > abs(matrix[11])
+        fun r(row: Int, col: Int): Float = if (colMajor) matrix[col * 4 + row] else matrix[row * 4 + col]
+        val r20 = r(2, 0)
+        val r21 = r(2, 1)
+        val r22 = r(2, 2)
+        val pitchDeg = atan2(r21.toDouble(), r22.toDouble()).toFloat() * RAD_TO_DEG
+        val yawDeg = atan2(-r20.toDouble(), sqrt((r21 * r21 + r22 * r22).toDouble())).toFloat() * RAD_TO_DEG
+        return yawDeg to pitchDeg
+    }
+
+    /**
+     * Computes a 0..1 off-center eye-gaze score from MediaPipe ARKit-style blendshapes.
+     * Averages paired left/right eye movements to suppress noise and gently relaxes downward
+     * glances since readers naturally look toward the lower half of the phone screen.
+     */
+    fun computeEyeGazeOffCenter(blendshapes: Map<String, Float>): Float {
+        if (blendshapes.isEmpty()) return 0f
+        fun avg(a: String, b: String): Float =
+            ((blendshapes[a] ?: 0f) + (blendshapes[b] ?: 0f)) * 0.5f
+
+        val lookLeft = avg("eyeLookOutLeft", "eyeLookInRight")
+        val lookRight = avg("eyeLookInLeft", "eyeLookOutRight")
+        val lookUp = avg("eyeLookUpLeft", "eyeLookUpRight")
+        val lookDown = avg("eyeLookDownLeft", "eyeLookDownRight") * DOWNWARD_READING_DISCOUNT
+        return maxOf(lookLeft, lookRight, lookUp, lookDown).coerceIn(0f, 1f)
+    }
+
+    /** Converts MediaPipe eyeBlink scores (0=open, 1=closed) into eye-open probabilities (1=open, 0=closed). */
+    fun extractEyeOpenProbabilities(blendshapes: Map<String, Float>): Pair<Float?, Float?> {
+        val leftBlink = blendshapes["eyeBlinkLeft"]
+        val rightBlink = blendshapes["eyeBlinkRight"]
+        val leftOpen = leftBlink?.let { (1f - it).coerceIn(0f, 1f) }
+        val rightOpen = rightBlink?.let { (1f - it).coerceIn(0f, 1f) }
+        return leftOpen to rightOpen
+    }
+
+    private const val DOWNWARD_READING_DISCOUNT = 0.72f
+}
+
+/**
+ * Pure-JVM debounced attention evaluator shared by both ML Kit Face Detection and MediaPipe Face Landmarker.
+ * Handles head yaw/pitch tolerance, MediaPipe eye-gaze deflection, eyes-closed pause, blink debouncing,
+ * and dark-room fallback.
  */
 class GazeAttentionEvaluator {
     private var status: GazeAttentionStatus = GazeAttentionStatus.Starting
@@ -77,13 +138,14 @@ class GazeAttentionEvaluator {
             val yawLimit = cfg.gazeAngleThresholdDeg.toFloat()
             val pitchLimit = yawLimit + PITCH_EXTRA_TOLERANCE_DEG
             val headFacing = abs(sample.yawDeg) <= yawLimit && abs(sample.pitchDeg) <= pitchLimit
+            val eyesOnScreen = sample.eyeGazeOffCenter <= cfg.gazeEyeThreshold
             val eyesClosed = cfg.gazePauseEyesClosed &&
                 sample.leftEyeOpen != null &&
                 sample.rightEyeOpen != null &&
                 sample.leftEyeOpen < EYE_CLOSED_THRESHOLD &&
                 sample.rightEyeOpen < EYE_CLOSED_THRESHOLD
 
-            if (headFacing && !eyesClosed) {
+            if (headFacing && eyesOnScreen && !eyesClosed) {
                 awaySinceMs = -1L
                 status = GazeAttentionStatus.Attentive
                 return status
@@ -99,7 +161,6 @@ class GazeAttentionEvaluator {
                 status = GazeAttentionStatus.DarkFallback
                 return status
             }
-            // Wait one more frame before deciding dark vs. brief occlusion; don't start away timer yet.
             return status
         }
 
@@ -139,7 +200,10 @@ class GazeAttentionEvaluator {
 }
 
 /**
- * Lifecycle-aware CameraX + ML Kit Face Detection tracker for Gaze Pause.
+ * Lifecycle-aware CameraX controller supporting two switchable on-device gaze backends:
+ * - [GazeEngine.MlKit]: ML Kit Face Detection (fast head pose + eyes closed)
+ * - [GazeEngine.MediaPipe]: MediaPipe Face Landmarker (iris/eye-gaze blendshapes + 3D head pose + blink)
+ *
  * Only binds the front camera while actively auto-scrolling, camera permission is granted,
  * and battery is above the configured low-battery shutoff threshold (or charging).
  */
@@ -149,17 +213,12 @@ class GazeAttentionController(
     private val appContext = context.applicationContext
     private val mainExecutor = ContextCompat.getMainExecutor(appContext)
     private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "asura-gaze-mlkit").apply { isDaemon = true }
+        Thread(r, "asura-gaze-engine").apply { isDaemon = true }
     }
 
-    private val detector: FaceDetector by lazy {
-        val opts = FaceDetectorOptions.Builder()
-            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
-            .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
-            .setMinFaceSize(0.18f)
-            .build()
-        FaceDetection.getClient(opts)
-    }
+    @Volatile private var mlKitDetector: FaceDetector? = null
+    @Volatile private var mediaPipeLandmarker: FaceLandmarker? = null
+    @Volatile private var mediaPipeInitFailed: Boolean = false
 
     private val evaluator = GazeAttentionEvaluator()
     private val _status = MutableStateFlow(GazeAttentionStatus.Off)
@@ -197,6 +256,7 @@ class GazeAttentionController(
         val coerced = config.coerced()
         val prevEnabled = wantsActive
         val prevDarkFallback = activeConfig.gazeDarkRoomFallback
+        val prevEngine = activeConfig.gazeEngine
         activeConfig = coerced
         lifecycleOwner = owner
         wantsActive = active && coerced.gazePauseEnabled
@@ -210,7 +270,7 @@ class GazeAttentionController(
         }
 
         registerBatteryReceiver()
-        if (!prevEnabled) {
+        if (!prevEnabled || prevEngine != coerced.gazeEngine) {
             evaluator.reset(GazeAttentionStatus.Starting)
             lastAnalyzedMs.set(0L)
         } else if (!coerced.gazeDarkRoomFallback && prevDarkFallback && _status.value == GazeAttentionStatus.DarkFallback) {
@@ -226,8 +286,44 @@ class GazeAttentionController(
         unregisterBatteryReceiver()
         unbindCamera()
         _status.value = GazeAttentionStatus.Off
-        runCatching { detector.close() }
+        runCatching { mlKitDetector?.close() }
+        mlKitDetector = null
+        runCatching { mediaPipeLandmarker?.close() }
+        mediaPipeLandmarker = null
         analysisExecutor.shutdown()
+    }
+
+    private fun getOrCreateMlKit(): FaceDetector {
+        mlKitDetector?.let { return it }
+        val opts = FaceDetectorOptions.Builder()
+            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+            .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
+            .setMinFaceSize(0.18f)
+            .build()
+        return FaceDetection.getClient(opts).also { mlKitDetector = it }
+    }
+
+    private fun getOrCreateMediaPipe(): FaceLandmarker? {
+        mediaPipeLandmarker?.let { return it }
+        if (mediaPipeInitFailed) return null
+        return runCatching {
+            val base = BaseOptions.builder()
+                .setModelAssetPath(MEDIAPIPE_MODEL_ASSET)
+                .build()
+            val opts = FaceLandmarker.FaceLandmarkerOptions.builder()
+                .setBaseOptions(base)
+                .setRunningMode(RunningMode.IMAGE)
+                .setNumFaces(1)
+                .setMinFaceDetectionConfidence(0.45f)
+                .setMinFacePresenceConfidence(0.45f)
+                .setOutputFaceBlendshapes(true)
+                .setOutputFacialTransformationMatrixes(true)
+                .build()
+            FaceLandmarker.createFromOptions(appContext, opts).also { mediaPipeLandmarker = it }
+        }.onFailure { err ->
+            Log.w(TAG, "MediaPipe FaceLandmarker init failed, falling back to ML Kit: ${err.message}")
+            mediaPipeInitFailed = true
+        }.getOrNull()
     }
 
     private fun reconcileCameraState() {
@@ -327,6 +423,87 @@ class GazeAttentionController(
         }
         lastAnalyzedMs.set(nowMs)
 
+        val avgLuma = computeYPlaneLuma(imageProxy)
+        if (cfg.gazeEngine == GazeEngine.MediaPipe) {
+            val landmarker = getOrCreateMediaPipe()
+            if (landmarker != null) {
+                analyzeWithMediaPipe(imageProxy, landmarker, avgLuma, nowMs)
+                return
+            }
+        }
+        analyzeWithMlKit(imageProxy, avgLuma, nowMs)
+    }
+
+    private fun analyzeWithMediaPipe(
+        imageProxy: ImageProxy,
+        landmarker: FaceLandmarker,
+        avgLuma: Float,
+        nowMs: Long,
+    ) {
+        var bitmap: android.graphics.Bitmap? = null
+        try {
+            val rotation = imageProxy.imageInfo.rotationDegrees
+            bitmap = imageProxy.toBitmap()
+            val mpImage = BitmapImageBuilder(bitmap).build()
+            val options = ImageProcessingOptions.builder()
+                .setRotationDegrees(rotation)
+                .build()
+            val result = landmarker.detect(mpImage, options)
+            if (!released && wantsActive) {
+                val sample = mediaPipeResultToSample(result, avgLuma, nowMs)
+                val next = synchronized(evaluator) { evaluator.onSample(sample, activeConfig) }
+                if (_status.value != next) _status.value = next
+            }
+        } catch (err: Exception) {
+            Log.w(TAG, "MediaPipe frame error: ${err.message}")
+        } finally {
+            bitmap?.let { if (!it.isRecycled) runCatching { it.recycle() } }
+            processing.set(false)
+            imageProxy.close()
+        }
+    }
+
+    private fun mediaPipeResultToSample(
+        result: FaceLandmarkerResult,
+        avgLuma: Float,
+        nowMs: Long,
+    ): GazeFrameSample {
+        if (result.faceLandmarks().isEmpty()) {
+            return GazeFrameSample(facePresent = false, avgLuma = avgLuma, nowMs = nowMs)
+        }
+        val blendshapes = mutableMapOf<String, Float>()
+        if (result.faceBlendshapes().isPresent) {
+            result.faceBlendshapes().get().firstOrNull()?.forEach { cat ->
+                blendshapes[cat.categoryName()] = cat.score()
+            }
+        }
+        val (yawDeg, pitchDeg) = if (result.facialTransformationMatrixes().isPresent) {
+            result.facialTransformationMatrixes().get().firstOrNull()
+                ?.let { MediaPipeGazeMath.extractYawPitchDeg(it) }
+                ?: (0f to 0f)
+        } else {
+            0f to 0f
+        }
+        val (leftOpen, rightOpen) = MediaPipeGazeMath.extractEyeOpenProbabilities(blendshapes)
+        val eyeGazeOff = MediaPipeGazeMath.computeEyeGazeOffCenter(blendshapes)
+        return GazeFrameSample(
+            facePresent = true,
+            yawDeg = yawDeg,
+            pitchDeg = pitchDeg,
+            leftEyeOpen = leftOpen,
+            rightEyeOpen = rightOpen,
+            eyeGazeOffCenter = eyeGazeOff,
+            avgLuma = avgLuma,
+            nowMs = nowMs,
+        )
+    }
+
+    @SuppressLint("UnsafeOptInUsageError")
+    private fun analyzeWithMlKit(
+        imageProxy: ImageProxy,
+        avgLuma: Float,
+        nowMs: Long,
+    ) {
         val mediaImage = imageProxy.image
         if (mediaImage == null) {
             processing.set(false)
@@ -334,7 +511,6 @@ class GazeAttentionController(
             return
         }
 
-        val avgLuma = computeYPlaneLuma(imageProxy)
         val inputImage = runCatching {
             InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
         }.getOrElse {
@@ -343,7 +519,7 @@ class GazeAttentionController(
             return
         }
 
-        detector.process(inputImage)
+        getOrCreateMlKit().process(inputImage)
             .addOnSuccessListener(analysisExecutor) { faces ->
                 if (!released && wantsActive) {
                     val primary = pickPrimaryFace(faces)
@@ -354,6 +530,7 @@ class GazeAttentionController(
                             pitchDeg = primary.headEulerAngleX,
                             leftEyeOpen = primary.leftEyeOpenProbability,
                             rightEyeOpen = primary.rightEyeOpenProbability,
+                            eyeGazeOffCenter = 0f,
                             avgLuma = avgLuma,
                             nowMs = nowMs,
                         )
@@ -369,7 +546,7 @@ class GazeAttentionController(
                 }
             }
             .addOnFailureListener(analysisExecutor) { err ->
-                Log.w(TAG, "Face detection frame error: ${err.message}")
+                Log.w(TAG, "ML Kit face detection frame error: ${err.message}")
             }
             .addOnCompleteListener(analysisExecutor) {
                 processing.set(false)
@@ -454,6 +631,7 @@ class GazeAttentionController(
 
     companion object {
         private const val TAG = "GazeAttention"
+        private const val MEDIAPIPE_MODEL_ASSET = "face_landmarker.task"
 
         fun hasFrontCamera(context: Context): Boolean {
             val pm = context.packageManager

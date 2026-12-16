@@ -1,5 +1,6 @@
 package app.asura.reader.data.local
 
+import app.asura.reader.data.reader.GazeEngine
 import app.asura.reader.data.reader.GazeScanRate
 import app.asura.reader.data.reader.SmartTransitionPace
 import kotlinx.serialization.json.Json
@@ -113,8 +114,10 @@ object BackupManager {
                 put("smartHoldToPause", reader.smartScroll.holdToPause)
                 put("smartTransition", reader.smartScroll.transition.name)
                 put("gazePauseEnabled", reader.smartScroll.gazePauseEnabled)
+                put("gazeEngine", reader.smartScroll.gazeEngine.name)
                 put("gazeAwayDelayMs", reader.smartScroll.gazeAwayDelayMs)
                 put("gazeAngleThresholdDeg", reader.smartScroll.gazeAngleThresholdDeg)
+                put("gazeEyeThreshold", reader.smartScroll.gazeEyeThreshold)
                 put("gazePauseEyesClosed", reader.smartScroll.gazePauseEyesClosed)
                 put("gazeScanRate", reader.smartScroll.gazeScanRate.name)
                 put("gazeDarkRoomFallback", reader.smartScroll.gazeDarkRoomFallback)
@@ -239,8 +242,11 @@ object BackupManager {
                         transition = SmartTransitionPace.entries.firstOrNull { it.name == o.str("smartTransition") }
                             ?: cur.smartScroll.transition,
                         gazePauseEnabled = o.bool("gazePauseEnabled") ?: cur.smartScroll.gazePauseEnabled,
+                        gazeEngine = GazeEngine.entries.firstOrNull { it.name == o.str("gazeEngine") }
+                            ?: cur.smartScroll.gazeEngine,
                         gazeAwayDelayMs = o.int("gazeAwayDelayMs") ?: cur.smartScroll.gazeAwayDelayMs,
                         gazeAngleThresholdDeg = o.int("gazeAngleThresholdDeg") ?: cur.smartScroll.gazeAngleThresholdDeg,
+                        gazeEyeThreshold = o.dbl("gazeEyeThreshold")?.toFloat() ?: cur.smartScroll.gazeEyeThreshold,
                         gazePauseEyesClosed = o.bool("gazePauseEyesClosed") ?: cur.smartScroll.gazePauseEyesClosed,
                         gazeScanRate = GazeScanRate.entries.firstOrNull { it.name == o.str("gazeScanRate") }
                             ?: cur.smartScroll.gazeScanRate,

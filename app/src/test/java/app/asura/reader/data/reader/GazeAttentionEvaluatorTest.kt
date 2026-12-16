@@ -113,4 +113,83 @@ class GazeAttentionEvaluatorTest {
         assertFalse(GazeAttentionEvaluator.isLowBatteryShutoff(batteryPercent = 10, isCharging = true, thresholdPercent = 20))
         assertFalse(GazeAttentionEvaluator.isLowBatteryShutoff(batteryPercent = 5, isCharging = false, thresholdPercent = 0))
     }
+
+    @Test
+    fun mediaPipeEyeGazeGlancePausesEvenWithStillHead() {
+        val eval = GazeAttentionEvaluator()
+        val cfg = SmartScrollConfig(
+            gazePauseEnabled = true,
+            gazeEngine = GazeEngine.MediaPipe,
+            gazeAwayDelayMs = 600,
+            gazeEyeThreshold = 0.55f,
+        )
+
+        // Head completely still (yaw=0, pitch=0), eyes centered -> Attentive
+        val centered = MediaPipeGazeMath.computeEyeGazeOffCenter(
+            mapOf("eyeLookOutLeft" to 0.1f, "eyeLookInRight" to 0.1f),
+        )
+        assertEquals(
+            GazeAttentionStatus.Attentive,
+            eval.onSample(GazeFrameSample(facePresent = true, eyeGazeOffCenter = centered, nowMs = 100L), cfg),
+        )
+
+        // Pure eyeball glance left (both eyes ~0.75) with head still -> triggers Away after delay
+        val glancingLeft = MediaPipeGazeMath.computeEyeGazeOffCenter(
+            mapOf("eyeLookOutLeft" to 0.78f, "eyeLookInRight" to 0.72f),
+        )
+        assertTrue("Expected off-center score > 0.7, got $glancingLeft", glancingLeft > 0.70f)
+        assertEquals(
+            GazeAttentionStatus.Attentive,
+            eval.onSample(GazeFrameSample(facePresent = true, eyeGazeOffCenter = glancingLeft, nowMs = 500L), cfg),
+        )
+        assertEquals(
+            GazeAttentionStatus.Away,
+            eval.onSample(GazeFrameSample(facePresent = true, eyeGazeOffCenter = glancingLeft, nowMs = 1_150L), cfg),
+        )
+
+        // Looking slightly downward at bottom of phone (0.50) stays discounted below 0.55 -> Attentive
+        val readingBottom = MediaPipeGazeMath.computeEyeGazeOffCenter(
+            mapOf("eyeLookDownLeft" to 0.50f, "eyeLookDownRight" to 0.50f),
+        )
+        assertTrue("Expected downward reading score < 0.45, got $readingBottom", readingBottom < 0.45f)
+        assertEquals(
+            GazeAttentionStatus.Attentive,
+            eval.onSample(GazeFrameSample(facePresent = true, eyeGazeOffCenter = readingBottom, nowMs = 1_400L), cfg),
+        )
+    }
+
+    @Test
+    fun mediaPipeMatrixExtractsYawAndPitchAndBlinkProbabilities() {
+        val sin30 = 0.5f
+        val cos30 = 0.8660254f
+        // Column-major Ry(30 deg) with z translation at index 14
+        val colMajorYaw30 = floatArrayOf(
+            cos30, 0f, -sin30, 0f,
+            0f, 1f, 0f, 0f,
+            sin30, 0f, cos30, 0f,
+            0f, 0f, -40f, 1f,
+        )
+        val (yawCol, pitchCol) = MediaPipeGazeMath.extractYawPitchDeg(colMajorYaw30)
+        assertEquals(30f, yawCol, 0.5f)
+        assertEquals(0f, pitchCol, 0.5f)
+
+        // Row-major Rx(20 deg) with z translation at index 11
+        val sin20 = 0.3420201f
+        val cos20 = 0.9396926f
+        val rowMajorPitch20 = floatArrayOf(
+            1f, 0f, 0f, 0f,
+            0f, cos20, -sin20, 0f,
+            0f, sin20, cos20, -40f,
+            0f, 0f, 0f, 1f,
+        )
+        val (yawRow, pitchRow) = MediaPipeGazeMath.extractYawPitchDeg(rowMajorPitch20)
+        assertEquals(0f, yawRow, 0.5f)
+        assertEquals(20f, pitchRow, 0.5f)
+
+        val (leftOpen, rightOpen) = MediaPipeGazeMath.extractEyeOpenProbabilities(
+            mapOf("eyeBlinkLeft" to 0.85f, "eyeBlinkRight" to 0.10f),
+        )
+        assertEquals(0.15f, leftOpen!!, 0.01f)
+        assertEquals(0.90f, rightOpen!!, 0.01f)
+    }
 }

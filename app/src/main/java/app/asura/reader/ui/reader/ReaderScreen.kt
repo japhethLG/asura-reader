@@ -2247,7 +2247,7 @@ private fun ReaderSettingsSheet(
                 Spacer(Modifier.height(8.dp))
                 val sc = settings.smartScroll
                 val activePct = ((1f - sc.focusTopInset - sc.focusBottomInset) * 100f).toInt().coerceIn(20, 100)
-                val gazeLabel = if (sc.gazePauseEnabled) "Gaze ON" else "Gaze OFF"
+                val gazeLabel = if (sc.gazePauseEnabled) sc.gazeEngine.label else "Gaze OFF"
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
