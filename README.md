@@ -1,132 +1,138 @@
+<div align="center">
+
+<img src="docs/logo.svg" width="84" height="84" alt="Asura Reader icon" />
+
 # Asura Reader
 
-A native Android reader for [Asura Scans](https://asurascans.com) with offline downloads.
-Kotlin + Jetpack Compose, no WebView anywhere: series pages and chapter pages are fetched
-over plain HTTP and parsed from the Astro islands they ship in the HTML.
+Native Android reader for [Asura Scans](https://asurascans.com) — built with Kotlin & Jetpack Compose.
 
-## What it does
+<p>
+  <a href="https://github.com/japhethLG/asura-reader/releases/latest">
+    <img src="https://img.shields.io/github/v/release/japhethLG/asura-reader?style=flat-square&label=release&color=913FE2" alt="Latest release" />
+  </a>
+  <img src="https://img.shields.io/badge/Android-9.0%2B-1E182B?style=flat-square&labelColor=13111A&color=3DDC84" alt="Android 9+" />
+  <img src="https://img.shields.io/badge/ABI-arm64%20%7C%20armv7-1E182B?style=flat-square&labelColor=13111A&color=A78BFA" alt="ARM64 / ARMv7" />
+  <img src="https://img.shields.io/badge/Kotlin-Compose-1E182B?style=flat-square&labelColor=13111A&color=7F52FF" alt="Kotlin & Jetpack Compose" />
+</p>
 
-- **Browse / search** the catalog (`/api/series`, `/api/search`).
-- **Series page** with metadata and the full chapter list, read straight from the series
-  HTML — the same 201-row list the site renders, no pagination.
-- **Continuous vertical reader**, which suits Asura's long-strip pages (roughly 900 × 16000).
-  Each strip is cut into 2048-pixel slices and decoded per slice, so no bitmap ever
-  approaches a GPU texture limit.
-- **Downloads**: one chapter or every available chapter of a series, queued through
-  WorkManager, readable with the radio off.
-- **Library** of followed series with reading progress, and a **Downloads** tab that shows
-  in-flight, failed and finished downloads.
-- **OTA updates** from GitHub releases (`docs/releasing.md`): automatic checks on open and in
-  the background, SHA-256 verified APK download, and in-place install.
+<p>
+  <a href="#features">Features</a> &nbsp;·&nbsp;
+  <a href="#smart-auto-scroll--gaze-pause">Smart Scroll</a> &nbsp;·&nbsp;
+  <a href="#install">Install</a> &nbsp;·&nbsp;
+  <a href="#privacy">Privacy</a> &nbsp;·&nbsp;
+  <a href="#build">Build</a>
+</p>
+
+</div>
+
+---
+
+## Features
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Reader</h3>
+      <ul>
+        <li><b>Webtoon</b> (tiled long-strip), <b>Paged LTR</b>, and <b>Manga RTL</b> modes</li>
+        <li>Progressive first-panel loading &amp; next-chapter preloading</li>
+        <li>Live read-percentage tracking &amp; auto-hiding controls</li>
+        <li>Pinch zoom, volume-key &amp; tap-zone navigation</li>
+        <li>Warm / Sepia / Night filters, dimmer, brightness, width &amp; margin crop</li>
+        <li>Panel save/share and Incognito mode</li>
+      </ul>
+    </td>
+    <td width="50%" valign="top">
+      <h3>Library &amp; Offline</h3>
+      <ul>
+        <li>Home feed, collapsible Browse filters, Search &amp; Series details</li>
+        <li>Background foreground-service downloads grouped by series</li>
+        <li>Adaptive update checks, Wi-Fi rules &amp; auto-download</li>
+        <li>Auto-cleanup of read chapters &amp; offline storage stats</li>
+        <li><b>Continue Reading</b> home widget &amp; deep links</li>
+        <li>JSON backup/restore &amp; SHA-256 verified OTA updates</li>
+      </ul>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Account &amp; Community</h3>
+      <ul>
+        <li>Two-way sync for bookmarks, reading statuses &amp; history</li>
+        <li>Notifications inbox with persistent read/delete state</li>
+        <li>Comments with rich text, spoilers, images/GIFs &amp; nested replies</li>
+        <li>Direct messages, friends, public profiles &amp; <i>For You</i> feed</li>
+      </ul>
+    </td>
+    <td width="50%" valign="top">
+      <h3>Tokens &amp; Early Access</h3>
+      <ul>
+        <li>Automatic daily free token claiming</li>
+        <li>In-app Early Access unlocking with live countdowns</li>
+        <li>Token balance tracking &amp; instant access check for unlocked chapters</li>
+        <li>Background permissions card for battery, alerts &amp; updates</li>
+      </ul>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Smart Auto-Scroll & Gaze Pause
+
+Text-aware auto-scroll runs **offline on-device** using ML Kit text recognition and 32-band blank-gutter analysis, paired with native display refresh-rate (60/90/120Hz) sub-pixel scrolling.
+
+| State | Behavior | Configurable |
+| :--- | :--- | :--- |
+| **`Skip`** | Accelerates through blank and fade gutters | `1.0x – 4.0x` |
+| **`Art`** | Glides across artwork and SFX-only panels | `0.5x – 2.5x` |
+| **`Light`** | Moderate pace for short speech bubbles | `0.4x – 1.5x` |
+| **`Read`** | Slows down for dense dialogue | `0.15x – 1.0x` |
+| **`Hold`** | Instant pause while touching the screen | Toggle |
+| **`Away`** | Pauses automatically when looking away or eyes closed | Opt-in |
+
+- **Reading Focus Zone:** Independent top & bottom border sliders (`0%–45%`) with live preview and optional dashed guide lines so speed only reacts inside your reading band.
+- **Tuning:** Transition easing (`Snappy` / `Balanced` / `Gentle`) and giant/vertical SFX discounting.
+- **Dual Gaze Engines (Opt-In):** Switch between **ML Kit (Head)** for lightest battery use and **MediaPipe (Eyes)** (478-landmark iris & blendshapes) to also detect eye glances with a still head — with configurable away delay, head/eye tolerance, scan rate (`Fast` / `Balanced` / `Eco`), dark-room fallback, and automatic low-battery camera shutoff.
+
+---
+
+## Install
+
+1. Download **`AsuraReader.apk`** from [Releases](https://github.com/japhethLG/asura-reader/releases/latest) (Android 9.0+, `arm64-v8a` / `armeabi-v7a`).
+2. Install the APK. Release builds check for updates automatically, download in the background, verify SHA-256, and notify when ready to install.
+3. For uninterrupted background downloads and update checks, open **Settings → Background Activity & Permissions** to grant unrestricted battery and notifications.
+
+---
+
+## Privacy
+
+- **Offline ML:** OCR and gaze detection run locally on your device. Camera frames are never stored or sent off-device.
+- **On-Demand Camera:** Camera permission is only requested if you enable Gaze Pause, and the front camera releases immediately when auto-scroll pauses, stops, or leaves the reader.
+
+---
 
 ## Build
 
-The toolchain is the shared one used by the other projects on this machine:
+<details>
+<summary><b>Build from source &amp; tech stack</b></summary>
+
+Requires **JDK 17** and **Android SDK (API 36)**.
 
 ```bash
-export JAVA_HOME=$HOME/Projects/box-head-reloaded/tools/jdk/Contents/Home
-cd ~/Projects/asura-reader
-./gradlew :app:assembleDebug
+./gradlew :app:assembleDebug       # app/build/outputs/apk/debug/app-debug.apk
+./gradlew :app:testDebugUnitTest   # JVM unit tests
+./gradlew :app:lintVitalRelease    # Release lint
 ```
 
-`local.properties` already points at
-`~/Projects/box-head-reloaded/tools/android-sdk`. The APK lands in
-`app/build/outputs/apk/debug/app-debug.apk`.
+**Stack:** Kotlin · Jetpack Compose · Material 3 · WorkManager · Coil · OkHttp · SQLite · ML Kit · MediaPipe Tasks Vision · CameraX
 
-```bash
-$HOME/Projects/box-head-reloaded/tools/android-sdk/platform-tools/adb install -r \
-  app/build/outputs/apk/debug/app-debug.apk
-```
+For release signing and GitHub Actions OTA publishing, see [docs/releasing.md](docs/releasing.md).
 
-Unit tests cover the Astro island decoder against the same shapes the live site returns, the
-page codec, and the tiler's slice arithmetic:
+</details>
 
-```bash
-./gradlew :app:testDebugUnitTest
-```
+---
 
-## How the data path works
-
-The site is an Astro app. Every useful payload is embedded in an `<astro-island>` tag as a
-`props` attribute using Astro's `[type, payload]` encoding (`0` = value, `1` = list, no
-payload = null). `Astro.kt` extracts the attribute, unescapes HTML entities and decodes the
-values into a plain `JsonObject`.
-
-| Screen | Request | Payload |
-| --- | --- | --- |
-| Browse | `GET /api/series?limit=&offset=&sort=` | JSON list + `meta.has_more` |
-| Search | `GET /api/search?q=` | JSON list |
-| Series | `GET /comics/<slug>` | `DescriptionModal` + `ChapterListReact` islands |
-| Chapter | `GET /comics/<slug>/chapter/<n>` | `ChapterReader` island (`pages[]`) |
-| Images | `https://cdn.asurascans.com/.../*.webp` | raw `image/webp` |
-
-The `public_url` in API results carries the constant `-a2cee785` suffix, and that suffixed
-slug is what `/comics/...` routes expect; the client keeps it verbatim.
-
-```mermaid
-flowchart LR
-    browse["Browse / Search\n/api/series · /api/search"] --> summary[SeriesSummary]
-    summary --> series["Series page\n/comics/slug-a2cee785"]
-    series -->|DescriptionModal| meta[Series metadata]
-    series -->|ChapterListReact| chapters[Full chapter list]
-    chapters -->|enqueue| worker[DownloadChapterWorker]
-    worker --> chapterPage["Chapter page\n/comics/.../chapter/n"]
-    chapterPage -->|ChapterReader.pages| files[(files/chapters/id/n/0000.webp)]
-    files --> reader[Reader offline]
-    chapterPage --> readerOnline[Reader online]
-```
-
-## The reader
-
-Asura delivers a whole chapter page as one tall WebP (typically 900 × 16000). Drawing that
-as a single bitmap asks the GPU for a texture taller than most devices allow — Android
-emulators cap at 8192 px and simply render nothing, and even where it "works" the decode
-costs ~57 MB of ARGB. The reader instead:
-
-1. Downloads the page file (from `files/chapters/...` when offline, otherwise into
-   `cacheDir/online/...` so a re-read is instant).
-2. Splits it into 2048-px slices with `BitmapRegionDecoder`, which only decodes the rows
-   that are asked for.
-3. Stacks the slices full-width in a `LazyColumn`, reserving each slice's height from the
-   page aspect ratio so scrolling does not jump.
-4. Keeps recently decoded slices in a 48 MB `LruCache`.
-
-Reading position is stored as a pixel offset rather than a page index, because one page is
-several screens tall; the offset is bucketed to 128 px so a fling does not write to SQLite
-on every frame.
-
-## Storage
-
-- SQLite (`asura-library.db`, hand-written `SQLiteOpenHelper`, no Room): `series`,
-  `chapters` (download state + progress + page metadata), `progress` (last chapter read
-  and the scroll offset within it).
-- Images live under `files/chapters/<seriesId>/<chapterNumber>/0000.webp`. A chapter is
-  only marked downloaded once every page has landed.
-- Page dimensions are stored alongside the download so the reader can reserve each strip's
-  height before the bitmap decodes.
-
-## Scope and limitations
-
-- Personal offline reading only, no redistribution.
-- Early-access (`is_premium`) chapters are locked server-side and skipped by "download all".
-- The catalog API's `page` parameter barely works; the client pages with `offset`/`limit`
-  and de-duplicates by id, and treats "no new rows" as the end of the list.
-- No account features, so nothing that requires a logged-in session (bookmarks, comments,
-  premium unlock) is exposed.
-
-## Layout
-
-```
-app/src/main/java/app/asura/reader/
-  data/remote/        Astro island decoder, HTTP client, models
-  data/local/         SQLite schema and store
-  data/reader/        page tiler (region decoder + tile cache)
-  data/update/        GitHub releases OTA checker, downloader and worker
-  data/work/          WorkManager chapter downloader and queue helpers
-  data/               repository + manual DI graph
-  ui/library|browse|series|reader|downloads
-  ui/common|theme
-app/src/test/         JVM tests for the parser, page codec, tiler and updater
-.github/workflows/    CI (ci.yml) and signed release (release.yml)
-docs/releasing.md     release workflow, signing secrets, OTA flow
-```
+<div align="center">
+  <sub>Personal offline reader · Not affiliated with Asura Scans</sub>
+</div>
