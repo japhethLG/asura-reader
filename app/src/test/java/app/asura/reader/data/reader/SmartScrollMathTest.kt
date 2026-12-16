@@ -89,7 +89,7 @@ class SmartScrollMathTest {
         assertEquals(ScrollPaceZone.Art, artRes!!.zone)
         assertEquals(SmartScrollMath.ART_MULTIPLIER, artRes.multiplier, 0.01f)
 
-        // 3. Light dialogue (~5 words) -> Light (~0.85..0.95x)
+        // 3. Light dialogue (~5 words) -> Light (between lightMultiplier and midpoint)
         val lightWords = FloatArray(16) { 5f / 16f }
         val lightProfile = TileReadingProfile(lightWords, BooleanArray(16) { false })
         val lightRes = SmartScrollMath.evaluateFocusWindow(
@@ -98,7 +98,7 @@ class SmartScrollMathTest {
         )
         assertNotNull(lightRes)
         assertEquals(ScrollPaceZone.Light, lightRes!!.zone)
-        assertTrue("Expected Light multiplier in 0.85..0.96, got ${lightRes.multiplier}", lightRes.multiplier in 0.85f..0.96f)
+        assertTrue("Expected Light multiplier in 0.70..0.90, got ${lightRes.multiplier}", lightRes.multiplier in 0.70f..0.90f)
 
         // 4. Dense dialogue (~25 words) -> Read (< 0.65x)
         val denseWords = FloatArray(16) { 25f / 16f }
@@ -111,7 +111,7 @@ class SmartScrollMathTest {
         assertEquals(ScrollPaceZone.Read, denseRes!!.zone)
         assertTrue("Expected Read multiplier < 0.65, got ${denseRes.multiplier}", denseRes.multiplier < 0.65f)
 
-        // 5. Wall of text (100 words) -> clamped to MIN_MULTIPLIER (0.32x)
+        // 5. Wall of text (100 words) -> reaches default readMultiplier (0.35x)
         val wallProfile = TileReadingProfile(FloatArray(16) { 100f / 16f }, BooleanArray(16) { false })
         val wallRes = SmartScrollMath.evaluateFocusWindow(
             listOf(FocusSlice(wallProfile, 0f, 1f, focusH)),
@@ -119,7 +119,7 @@ class SmartScrollMathTest {
         )
         assertNotNull(wallRes)
         assertEquals(ScrollPaceZone.Read, wallRes!!.zone)
-        assertEquals(SmartScrollMath.MIN_MULTIPLIER, wallRes.multiplier, 0.001f)
+        assertEquals(SmartScrollConfig().readMultiplier, wallRes.multiplier, 0.001f)
 
         // 6. Insufficient analyzed overlap (< 25%) -> null (neutral fallback)
         val partialRes = SmartScrollMath.evaluateFocusWindow(
@@ -154,5 +154,58 @@ class SmartScrollMathTest {
         // Clamps
         assertEquals(1_200L, SmartScrollMath.pagedDwellMs(totalWords = 0f, speed = 3.0f))
         assertEquals(18_000L, SmartScrollMath.pagedDwellMs(totalWords = 200f, speed = 0.4f))
+    }
+
+    @Test
+    fun customSmartScrollConfigControlsStateMultipliersEasingSfxAndClamping() {
+        val focusH = 1200f
+        val custom = SmartScrollConfig(
+            skipMultiplier = 3.5f,
+            artMultiplier = 1.8f,
+            lightMultiplier = 1.1f,
+            readMultiplier = 0.20f,
+            discountSfx = false,
+            transition = SmartTransitionPace.Snappy,
+        )
+
+        val emptyProfile = TileReadingProfile(FloatArray(16) { 0f }, BooleanArray(16) { true })
+        val skipRes = SmartScrollMath.evaluateFocusWindow(listOf(FocusSlice(emptyProfile, 0f, 1f, focusH)), focusH, custom)!!
+        assertEquals(3.5f, skipRes.multiplier, 0.001f)
+
+        val artProfile = TileReadingProfile(FloatArray(16) { 0f }, BooleanArray(16) { false })
+        val artRes = SmartScrollMath.evaluateFocusWindow(listOf(FocusSlice(artProfile, 0f, 1f, focusH)), focusH, custom)!!
+        assertEquals(1.8f, artRes.multiplier, 0.001f)
+
+        val wallProfile = TileReadingProfile(FloatArray(16) { 50f / 16f }, BooleanArray(16) { false })
+        val readRes = SmartScrollMath.evaluateFocusWindow(listOf(FocusSlice(wallProfile, 0f, 1f, focusH)), focusH, custom)!!
+        assertEquals(0.20f, readRes.multiplier, 0.001f)
+
+        // Paged dwell reflects lower readMultiplier (longer dwell on dense text)
+        val defaultReadDwell = SmartScrollMath.pagedDwellMs(totalWords = 80f, speed = 1.0f, SmartScrollConfig())
+        val customReadDwell = SmartScrollMath.pagedDwellMs(totalWords = 80f, speed = 1.0f, custom)
+        assertTrue("Expected custom slower read dwell ($customReadDwell) > default ($defaultReadDwell)", customReadDwell > defaultReadDwell)
+
+        // SFX toggle uses bandRawWords when discountSfx = false
+        val giantSfx = OcrLine(top = 400, bottom = 520, width = 280, height = 120, wordCount = 2, alnumChars = 10)
+        val sfxProfile = SmartScrollMath.buildProfile(900, 2000, listOf(giantSfx), BooleanArray(16) { false })
+        assertTrue(sfxProfile.totalWords(discountSfx = false) > sfxProfile.totalWords(discountSfx = true) * 3f)
+
+        // Snappy brakes faster than Balanced, which brakes faster than Gentle
+        val snappy = SmartScrollMath.smoothMultiplier(1.0f, 0.35f, 0.15f, SmartTransitionPace.Snappy)
+        val balanced = SmartScrollMath.smoothMultiplier(1.0f, 0.35f, 0.15f, SmartTransitionPace.Balanced)
+        val gentle = SmartScrollMath.smoothMultiplier(1.0f, 0.35f, 0.15f, SmartTransitionPace.Gentle)
+        assertTrue("Expected snappy ($snappy) < balanced ($balanced) < gentle ($gentle)", snappy < balanced && balanced < gentle)
+
+        // Coercion clamps out-of-range settings safely
+        val clamped = SmartScrollConfig(
+            skipMultiplier = 99f,
+            artMultiplier = -1f,
+            lightMultiplier = 0.01f,
+            readMultiplier = 5f,
+        ).coerced()
+        assertEquals(4.0f, clamped.skipMultiplier, 0.001f)
+        assertEquals(0.5f, clamped.artMultiplier, 0.001f)
+        assertEquals(0.4f, clamped.lightMultiplier, 0.001f)
+        assertEquals(1.0f, clamped.readMultiplier, 0.001f)
     }
 }

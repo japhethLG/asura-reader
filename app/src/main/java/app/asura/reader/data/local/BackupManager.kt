@@ -1,5 +1,6 @@
 package app.asura.reader.data.local
 
+import app.asura.reader.data.reader.SmartTransitionPace
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -100,6 +101,13 @@ object BackupManager {
                 put("readingMode", reader.readingMode.name)
                 put("autoScrollSpeed", reader.autoScrollSpeed)
                 put("smartAutoScroll", reader.smartAutoScroll)
+                put("smartSkipMult", reader.smartScroll.skipMultiplier)
+                put("smartArtMult", reader.smartScroll.artMultiplier)
+                put("smartLightMult", reader.smartScroll.lightMultiplier)
+                put("smartReadMult", reader.smartScroll.readMultiplier)
+                put("smartDiscountSfx", reader.smartScroll.discountSfx)
+                put("smartHoldToPause", reader.smartScroll.holdToPause)
+                put("smartTransition", reader.smartScroll.transition.name)
                 put("autoNextChapter", reader.autoNextChapter)
                 put("preloadNextChapter", reader.preloadNextChapter)
                 put("brightness", reader.brightness)
@@ -207,6 +215,16 @@ object BackupManager {
                     readingMode = ReadingMode.entries.firstOrNull { it.name == o.str("readingMode") } ?: cur.readingMode,
                     autoScrollSpeed = o.dbl("autoScrollSpeed")?.toFloat() ?: cur.autoScrollSpeed,
                     smartAutoScroll = o.bool("smartAutoScroll") ?: cur.smartAutoScroll,
+                    smartScroll = cur.smartScroll.copy(
+                        skipMultiplier = o.dbl("smartSkipMult")?.toFloat() ?: cur.smartScroll.skipMultiplier,
+                        artMultiplier = o.dbl("smartArtMult")?.toFloat() ?: cur.smartScroll.artMultiplier,
+                        lightMultiplier = o.dbl("smartLightMult")?.toFloat() ?: cur.smartScroll.lightMultiplier,
+                        readMultiplier = o.dbl("smartReadMult")?.toFloat() ?: cur.smartScroll.readMultiplier,
+                        discountSfx = o.bool("smartDiscountSfx") ?: cur.smartScroll.discountSfx,
+                        holdToPause = o.bool("smartHoldToPause") ?: cur.smartScroll.holdToPause,
+                        transition = SmartTransitionPace.entries.firstOrNull { it.name == o.str("smartTransition") }
+                            ?: cur.smartScroll.transition,
+                    ).coerced(),
                     autoNextChapter = o.bool("autoNextChapter") ?: cur.autoNextChapter,
                     preloadNextChapter = o.bool("preloadNextChapter") ?: cur.preloadNextChapter,
                     brightness = o.dbl("brightness")?.toFloat() ?: cur.brightness,

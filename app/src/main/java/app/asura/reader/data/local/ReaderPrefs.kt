@@ -1,6 +1,8 @@
 package app.asura.reader.data.local
 
 import android.content.Context
+import app.asura.reader.data.reader.SmartScrollConfig
+import app.asura.reader.data.reader.SmartTransitionPace
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,6 +37,7 @@ data class ReaderSettings(
     val readingMode: ReadingMode = ReadingMode.Vertical,
     val autoScrollSpeed: Float = 1.0f,
     val smartAutoScroll: Boolean = true,
+    val smartScroll: SmartScrollConfig = SmartScrollConfig(),
     val autoNextChapter: Boolean = false,
     val preloadNextChapter: Boolean = true,
     val brightness: Float = -1f, // -1f = system default, 0.05f..1.0f = custom
@@ -58,6 +61,18 @@ class ReaderPrefs(context: Context) {
         val mode = ReadingMode.entries.firstOrNull { it.name == modeName } ?: ReadingMode.Vertical
         val filterName = prefs.getString(KEY_COLOR_FILTER, ColorFilterMode.None.name)
         val filter = ColorFilterMode.entries.firstOrNull { it.name == filterName } ?: ColorFilterMode.None
+        val transitionName = prefs.getString(KEY_SMART_TRANSITION, SmartTransitionPace.Balanced.name)
+        val transition = SmartTransitionPace.entries.firstOrNull { it.name == transitionName }
+            ?: SmartTransitionPace.Balanced
+        val smartScroll = SmartScrollConfig(
+            skipMultiplier = prefs.getFloat(KEY_SMART_SKIP_MULT, 2.75f),
+            artMultiplier = prefs.getFloat(KEY_SMART_ART_MULT, 1.35f),
+            lightMultiplier = prefs.getFloat(KEY_SMART_LIGHT_MULT, 0.90f),
+            readMultiplier = prefs.getFloat(KEY_SMART_READ_MULT, 0.35f),
+            discountSfx = prefs.getBoolean(KEY_SMART_DISCOUNT_SFX, true),
+            holdToPause = prefs.getBoolean(KEY_SMART_HOLD_PAUSE, true),
+            transition = transition,
+        ).coerced()
         val rawBrightness = prefs.getFloat(KEY_BRIGHTNESS, -1f)
         return ReaderSettings(
             width = width,
@@ -70,6 +85,7 @@ class ReaderPrefs(context: Context) {
             readingMode = mode,
             autoScrollSpeed = prefs.getFloat(KEY_AUTO_SCROLL_SPEED, 1.0f).coerceIn(0.4f, 3.0f),
             smartAutoScroll = prefs.getBoolean(KEY_SMART_AUTO_SCROLL, true),
+            smartScroll = smartScroll,
             autoNextChapter = prefs.getBoolean(KEY_AUTO_NEXT, false),
             preloadNextChapter = prefs.getBoolean(KEY_PRELOAD_NEXT, true),
             brightness = if (rawBrightness < 0f) -1f else rawBrightness.coerceIn(0.05f, 1.0f),
@@ -80,8 +96,10 @@ class ReaderPrefs(context: Context) {
     }
 
     fun update(transform: (ReaderSettings) -> ReaderSettings) {
-        val next = transform(_settings.value)
+        val rawNext = transform(_settings.value)
+        val next = rawNext.copy(smartScroll = rawNext.smartScroll.coerced())
         _settings.value = next
+        val sc = next.smartScroll
         prefs.edit()
             .putString(KEY_WIDTH, next.width.name)
             .putInt(KEY_PAGE_GAP, next.pageGapDp)
@@ -93,6 +111,13 @@ class ReaderPrefs(context: Context) {
             .putString(KEY_READING_MODE, next.readingMode.name)
             .putFloat(KEY_AUTO_SCROLL_SPEED, next.autoScrollSpeed)
             .putBoolean(KEY_SMART_AUTO_SCROLL, next.smartAutoScroll)
+            .putFloat(KEY_SMART_SKIP_MULT, sc.skipMultiplier)
+            .putFloat(KEY_SMART_ART_MULT, sc.artMultiplier)
+            .putFloat(KEY_SMART_LIGHT_MULT, sc.lightMultiplier)
+            .putFloat(KEY_SMART_READ_MULT, sc.readMultiplier)
+            .putBoolean(KEY_SMART_DISCOUNT_SFX, sc.discountSfx)
+            .putBoolean(KEY_SMART_HOLD_PAUSE, sc.holdToPause)
+            .putString(KEY_SMART_TRANSITION, sc.transition.name)
             .putBoolean(KEY_AUTO_NEXT, next.autoNextChapter)
             .putBoolean(KEY_PRELOAD_NEXT, next.preloadNextChapter)
             .putFloat(KEY_BRIGHTNESS, next.brightness)
@@ -113,6 +138,13 @@ class ReaderPrefs(context: Context) {
         private const val KEY_READING_MODE = "reading_mode"
         private const val KEY_AUTO_SCROLL_SPEED = "auto_scroll_speed"
         private const val KEY_SMART_AUTO_SCROLL = "smart_auto_scroll"
+        private const val KEY_SMART_SKIP_MULT = "smart_skip_mult"
+        private const val KEY_SMART_ART_MULT = "smart_art_mult"
+        private const val KEY_SMART_LIGHT_MULT = "smart_light_mult"
+        private const val KEY_SMART_READ_MULT = "smart_read_mult"
+        private const val KEY_SMART_DISCOUNT_SFX = "smart_discount_sfx"
+        private const val KEY_SMART_HOLD_PAUSE = "smart_hold_pause"
+        private const val KEY_SMART_TRANSITION = "smart_transition"
         private const val KEY_AUTO_NEXT = "auto_next_chapter"
         private const val KEY_PRELOAD_NEXT = "preload_next_chapter"
         private const val KEY_BRIGHTNESS = "brightness"

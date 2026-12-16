@@ -29,6 +29,35 @@ enum class ScrollPaceZone(val label: String) {
     Fixed("Fixed"),
 }
 
+/** Easing responsiveness when Smart Auto-Scroll changes pace between zones. */
+enum class SmartTransitionPace(
+    val label: String,
+    val tauDownSec: Float,
+    val tauUpSec: Float,
+) {
+    Snappy("Snappy", 0.12f, 0.25f),
+    Balanced("Balanced", 0.22f, 0.45f),
+    Gentle("Gentle", 0.38f, 0.75f),
+}
+
+/** Per-state user tuning for Smart (Text-Aware) Auto-Scroll. */
+data class SmartScrollConfig(
+    val skipMultiplier: Float = 2.75f,   // 1.0..4.0 (blank & fade gutters)
+    val artMultiplier: Float = 1.35f,    // 0.5..2.5 (artwork / SFX-only panels)
+    val lightMultiplier: Float = 0.90f,  // 0.4..1.5 (short dialogue)
+    val readMultiplier: Float = 0.35f,   // 0.15..1.0 (heavy dialogue)
+    val discountSfx: Boolean = true,     // Discount giant/vertical SFX lettering to 25%
+    val holdToPause: Boolean = true,     // Press-and-hold anywhere to pause (Hold state)
+    val transition: SmartTransitionPace = SmartTransitionPace.Balanced,
+) {
+    fun coerced(): SmartScrollConfig = copy(
+        skipMultiplier = skipMultiplier.coerceIn(1.0f, 4.0f),
+        artMultiplier = artMultiplier.coerceIn(0.5f, 2.5f),
+        lightMultiplier = lightMultiplier.coerceIn(0.4f, 1.5f),
+        readMultiplier = readMultiplier.coerceIn(0.15f, 1.0f),
+    )
+}
+
 /** Pure JVM representation of a recognized OCR text line inside a tile. */
 data class OcrLine(
     val top: Int,
@@ -43,7 +72,10 @@ data class OcrLine(
 data class TileReadingProfile(
     val bandWords: FloatArray,
     val bandEmpty: BooleanArray,
+    val bandRawWords: FloatArray = bandWords,
 ) {
+    fun wordsFor(discountSfx: Boolean): FloatArray = if (discountSfx) bandWords else bandRawWords
+    fun totalWords(discountSfx: Boolean): Float = wordsFor(discountSfx).sum()
     val totalWords: Float get() = bandWords.sum()
 }
 
@@ -95,11 +127,16 @@ object SmartScrollMath {
         return words to alnumChars
     }
 
-    /** Computes effective reading weight for a recognized line, discounting giant/vertical SFX and smudges. */
-    fun effectiveWordWeight(line: OcrLine, bitmapWidthPx: Int): Float {
+    /** Computes effective reading weight for a recognized line, optionally discounting giant/vertical SFX. */
+    fun effectiveWordWeight(
+        line: OcrLine,
+        bitmapWidthPx: Int,
+        discountSfx: Boolean = true,
+    ): Float {
         if (line.wordCount <= 0 || line.height <= 0 || line.width <= 0) return 0f
         if (line.wordCount == 1 && line.alnumChars == 1 && line.height < 8) return 0f
         val base = (line.wordCount + line.alnumChars / 5f) * 0.5f
+        if (!discountSfx) return base
         val isGiantSfx = line.wordCount <= 2 &&
             bitmapWidthPx > 0 &&
             (line.height.toFloat() / bitmapWidthPx) >= 0.085f
@@ -116,23 +153,28 @@ object SmartScrollMath {
         bands: Int = BANDS,
     ): TileReadingProfile {
         val wordSums = FloatArray(bands)
+        val rawWordSums = FloatArray(bands)
         val empty = BooleanArray(bands) { i -> rawEmptyBands.getOrElse(i) { false } }
         if (bitmapHeight > 0 && bands > 0) {
             for (line in lines) {
-                val weight = effectiveWordWeight(line, bitmapWidth)
-                if (weight <= 0f) continue
+                val weight = effectiveWordWeight(line, bitmapWidth, discountSfx = true)
+                val rawWeight = effectiveWordWeight(line, bitmapWidth, discountSfx = false)
+                if (weight <= 0f && rawWeight <= 0f) continue
                 val topF = (line.top.toFloat() / bitmapHeight * bands).coerceIn(0f, bands.toFloat())
                 val botF = (line.bottom.toFloat() / bitmapHeight * bands).coerceIn(topF, bands.toFloat())
                 val span = botF - topF
                 if (span < 1e-3f) {
                     val b = topF.toInt().coerceIn(0, bands - 1)
                     wordSums[b] += weight
+                    rawWordSums[b] += rawWeight
                 } else {
                     val startBand = topF.toInt().coerceIn(0, bands - 1)
                     val endBand = ceil(botF).toInt().coerceIn(1, bands) - 1
                     for (b in startBand..endBand) {
                         val ov = (minOf(botF, b + 1f) - maxOf(topF, b.toFloat())).coerceAtLeast(0f)
-                        wordSums[b] += weight * (ov / span)
+                        val share = ov / span
+                        wordSums[b] += weight * share
+                        rawWordSums[b] += rawWeight * share
                     }
                 }
             }
@@ -140,21 +182,27 @@ object SmartScrollMath {
         for (b in 0 until bands) {
             if (wordSums[b] >= 0.5f) empty[b] = false
         }
-        return TileReadingProfile(wordSums, empty)
+        return TileReadingProfile(wordSums, empty, rawWordSums)
     }
 
     /**
      * Evaluates visible tile slices overlapping the vertical reading focus window and returns
      * a continuous speed multiplier + pace zone, or `null` if less than 25% of the window has been analyzed.
      */
-    fun evaluateFocusWindow(slices: List<FocusSlice>, focusHeightPx: Float): PaceTarget? {
+    fun evaluateFocusWindow(
+        slices: List<FocusSlice>,
+        focusHeightPx: Float,
+        config: SmartScrollConfig = SmartScrollConfig(),
+    ): PaceTarget? {
         if (focusHeightPx <= 0f || slices.isEmpty()) return null
+        val cfg = config.coerced()
         var visibleWords = 0f
         var emptyPx = 0f
         var analyzedPx = 0f
 
         for (slice in slices) {
-            val n = slice.profile.bandWords.size
+            val wordsArr = slice.profile.wordsFor(cfg.discountSfx)
+            val n = wordsArr.size
             if (n == 0 || slice.overlapPx <= 0f) continue
             val s = slice.startFrac.coerceIn(0f, 1f)
             val e = slice.endFrac.coerceIn(s, 1f)
@@ -166,8 +214,8 @@ object SmartScrollMath {
             val endBand = ceil(eBand).toInt().coerceIn(1, n) - 1
             for (b in startBand..endBand) {
                 val bandOv = (minOf(eBand, b + 1f) - maxOf(sBand, b.toFloat())).coerceAtLeast(0f)
-                visibleWords += slice.profile.bandWords[b] * bandOv
-                if (slice.profile.bandEmpty[b]) {
+                visibleWords += wordsArr[b] * bandOv
+                if (slice.profile.bandEmpty[b] && wordsArr[b] < 0.5f) {
                     emptyPx += slice.overlapPx * (bandOv / (fracSpan * n))
                 }
             }
@@ -177,18 +225,31 @@ object SmartScrollMath {
         if (analyzedPx < focusHeightPx * 0.25f) return null
         val emptyFraction = (emptyPx / analyzedPx).coerceIn(0f, 1f)
 
+        val skipM = cfg.skipMultiplier
+        val artM = cfg.artMultiplier
+        val lightM = cfg.lightMultiplier
+        val readM = cfg.readMultiplier
+        val midM = lightM + (readM - lightM) * 0.55f
+
         val multiplier = when {
-            visibleWords >= 3f -> (0.96f / (1f + (visibleWords - 3f) * 0.036f)).coerceIn(MIN_MULTIPLIER, 0.96f)
-            visibleWords > 0.5f -> {
-                val t = (visibleWords - 0.5f) / 2.5f
-                ART_MULTIPLIER + (0.96f - ART_MULTIPLIER) * t
+            visibleWords >= 10f -> {
+                val t = ((visibleWords - 10f) / 25f).coerceIn(0f, 1f)
+                midM + (readM - midM) * t
             }
-            emptyFraction >= 0.82f -> SKIP_MULTIPLIER
+            visibleWords >= 2.0f -> {
+                val t = ((visibleWords - 2.0f) / 8.0f).coerceIn(0f, 1f)
+                lightM + (midM - lightM) * t
+            }
+            visibleWords > 0.5f -> {
+                val t = ((visibleWords - 0.5f) / 1.5f).coerceIn(0f, 1f)
+                artM + (lightM - artM) * t
+            }
+            emptyFraction >= 0.82f -> skipM
             emptyFraction >= 0.50f -> {
                 val t = (emptyFraction - 0.50f) / 0.32f
-                ART_MULTIPLIER + (SKIP_MULTIPLIER - ART_MULTIPLIER) * t
+                artM + (skipM - artM) * t
             }
-            else -> ART_MULTIPLIER
+            else -> artM
         }
 
         val zone = when {
@@ -201,18 +262,47 @@ object SmartScrollMath {
     }
 
     /** Asymmetric frame-rate-independent EMA: brakes quickly into dialogue, accelerates gently into art/gaps. */
-    fun smoothMultiplier(current: Float, target: Float, dtSec: Float): Float {
+    fun smoothMultiplier(
+        current: Float,
+        target: Float,
+        dtSec: Float,
+        transition: SmartTransitionPace = SmartTransitionPace.Balanced,
+    ): Float {
         if (dtSec <= 0f) return current
-        val tau = if (target < current) 0.22f else 0.45f
+        val tau = if (target < current) transition.tauDownSec else transition.tauUpSec
         val alpha = (1f - exp((-dtSec / tau).toDouble()).toFloat()).coerceIn(0f, 1f)
         return current + (target - current) * alpha
     }
 
-    /** Smart dwell time for Paged LTR/RTL auto-scroll based on detected words and user speed multiplier. */
-    fun pagedDwellMs(totalWords: Float, speed: Float): Long {
+    /** Smart dwell time for Paged LTR/RTL auto-scroll based on detected words, user speed, and state config. */
+    fun pagedDwellMs(
+        totalWords: Float,
+        speed: Float,
+        config: SmartScrollConfig = SmartScrollConfig(),
+    ): Long {
+        val cfg = config.coerced()
         val safeSpeed = speed.coerceAtLeast(0.4f)
-        val baseMs = 2_800f + totalWords.coerceAtLeast(0f) * 260f
-        return (baseMs / safeSpeed).toLong().coerceIn(1_200L, 18_000L)
+        val scaledWords = totalWords.coerceAtLeast(0f) * 0.5f
+        val artM = cfg.artMultiplier
+        val lightM = cfg.lightMultiplier
+        val readM = cfg.readMultiplier
+        val midM = lightM + (readM - lightM) * 0.55f
+        val pageMult = when {
+            scaledWords >= 10f -> {
+                val t = ((scaledWords - 10f) / 25f).coerceIn(0f, 1f)
+                midM + (readM - midM) * t
+            }
+            scaledWords >= 2.0f -> {
+                val t = ((scaledWords - 2.0f) / 8.0f).coerceIn(0f, 1f)
+                lightM + (midM - lightM) * t
+            }
+            scaledWords > 0.5f -> {
+                val t = ((scaledWords - 0.5f) / 1.5f).coerceIn(0f, 1f)
+                artM + (lightM - artM) * t
+            }
+            else -> artM
+        }.coerceAtLeast(0.15f)
+        return (4_200f / (pageMult * safeSpeed)).toLong().coerceIn(1_200L, 18_000L)
     }
 }
 
@@ -276,32 +366,32 @@ object SmartScrollAnalyzer {
 
             if (work.isRecycled || work.width < 32 || work.height < 32) return null
 
-            val emptyBands = withContext(Dispatchers.Default) {
-                computeEmptyBands(work, SmartScrollMath.BANDS)
-            }
+            val profile = withContext(Dispatchers.Default) {
+                val emptyBands = computeEmptyBands(work, SmartScrollMath.BANDS)
+                val ocrText = runCatching {
+                    recognize(InputImage.fromBitmap(work, 0))
+                }.getOrElse { err ->
+                    if (err is CancellationException) throw err
+                    Log.w("SmartScroll", "OCR failed for $key: ${err.message}")
+                    return@withContext null
+                }
 
-            val ocrText = runCatching {
-                recognize(InputImage.fromBitmap(work, 0))
-            }.getOrElse { err ->
-                if (err is CancellationException) throw err
-                Log.w("SmartScroll", "OCR failed for $key: ${err.message}")
-                return null
-            }
+                val lines = ocrText.textBlocks.flatMap { it.lines }.mapNotNull { line ->
+                    val box = line.boundingBox ?: return@mapNotNull null
+                    val (words, chars) = SmartScrollMath.countReadableStats(line.text)
+                    OcrLine(
+                        top = box.top,
+                        bottom = box.bottom,
+                        width = box.width(),
+                        height = box.height(),
+                        wordCount = words,
+                        alnumChars = chars,
+                    )
+                }
 
-            val lines = ocrText.textBlocks.flatMap { it.lines }.mapNotNull { line ->
-                val box = line.boundingBox ?: return@mapNotNull null
-                val (words, chars) = SmartScrollMath.countReadableStats(line.text)
-                OcrLine(
-                    top = box.top,
-                    bottom = box.bottom,
-                    width = box.width(),
-                    height = box.height(),
-                    wordCount = words,
-                    alnumChars = chars,
-                )
-            }
+                SmartScrollMath.buildProfile(work.width, work.height, lines, emptyBands)
+            } ?: return null
 
-            val profile = SmartScrollMath.buildProfile(work.width, work.height, lines, emptyBands)
             if (cache.size >= MAX_CACHE_ENTRIES) {
                 cache.clear()
             }

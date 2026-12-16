@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -234,6 +235,7 @@ fun AutoScrollControlsBar(
     paceZone: ScrollPaceZone? = null,
     onTogglePause: () -> Unit,
     onToggleSmart: () -> Unit = {},
+    onOpenSmartSettings: (() -> Unit)? = null,
     onChangeSpeed: (Float) -> Unit,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
@@ -331,6 +333,19 @@ fun AutoScrollControlsBar(
             modifier = Modifier.size(28.dp),
         ) {
             Icon(Icons.Default.Add, contentDescription = "Faster", tint = AsuraTextMuted, modifier = Modifier.size(16.dp))
+        }
+        if (smart && onOpenSmartSettings != null) {
+            IconButton(
+                onClick = onOpenSmartSettings,
+                modifier = Modifier.size(28.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Tune,
+                    contentDescription = "Smart scroll settings",
+                    tint = AsuraAccent,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
         Box(
             modifier = Modifier

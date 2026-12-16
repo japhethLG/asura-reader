@@ -3,7 +3,9 @@ package app.asura.reader.ui.reader
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.os.Build
 import android.view.KeyEvent
+import android.view.View
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -11,6 +13,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -91,6 +94,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -103,6 +107,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -119,6 +124,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -162,8 +168,11 @@ import app.asura.reader.ui.theme.AsuraTextSubtle
 import app.asura.reader.util.formatCountdown
 import app.asura.reader.util.formatRelativeTime
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -202,6 +211,7 @@ fun ReaderScreen(
     var showResumeToast by remember(number) { mutableStateOf(false) }
     var showChapterPicker by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var showSmartScrollSheet by remember { mutableStateOf(false) }
     var showCommentsSheet by remember { mutableStateOf(false) }
     var showReportDialog by remember { mutableStateOf(false) }
     var reportToast by remember { mutableStateOf<String?>(null) }
@@ -209,14 +219,17 @@ fun ReaderScreen(
     var autoScrollPaused by remember(number) { mutableStateOf(false) }
     var autoScrollHeld by remember(number) { mutableStateOf(false) }
     var autoScrollZone by remember(number) { mutableStateOf<ScrollPaceZone?>(null) }
+    var subPixelOffset by remember(number) { mutableFloatStateOf(0f) }
     var panelMenuTarget by remember { mutableStateOf<Pair<Int, File>?>(null) }
     var autoNextCancelled by remember(number) { mutableStateOf(false) }
 
     val latestSpeed by rememberUpdatedState(settings.autoScrollSpeed)
     val latestSmart by rememberUpdatedState(settings.smartAutoScroll)
+    val latestSmartConfig by rememberUpdatedState(settings.smartScroll)
     val latestPaused by rememberUpdatedState(autoScrollPaused)
     val latestHeld by rememberUpdatedState(autoScrollHeld)
     val latestChromeVisible by rememberUpdatedState(chromeVisible)
+    val latestSmartSheetOpen by rememberUpdatedState(showSmartScrollSheet)
     val latestAutoScrolling by rememberUpdatedState(autoScrolling)
 
     LaunchedEffect(reportToast) {
@@ -260,7 +273,8 @@ fun ReaderScreen(
     }
 
     val maxScrollPx = (totalHeightPx - screenHeightPx).coerceAtLeast(1)
-    val scrollFraction by remember(stripStarts, totalHeightPx, maxScrollPx, isPagedMode, pages.size) {
+    // Keep as State objects (never read .value in ReaderScreen's body) so scrolling doesn't recompose the whole screen every frame.
+    val scrollFractionState = remember(stripStarts, totalHeightPx, maxScrollPx, isPagedMode, pages.size) {
         derivedStateOf {
             if (isPagedMode) {
                 if (pages.isEmpty()) 0f
@@ -277,7 +291,16 @@ fun ReaderScreen(
             }
         }
     }
-    val readPercent = (scrollFraction * 100f).toInt().coerceIn(0, 100)
+    val readPercentState = remember(scrollFractionState) {
+        derivedStateOf { (scrollFractionState.value * 100f).toInt().coerceIn(0, 100) }
+    }
+
+    val activelyAutoScrolling = autoScrolling &&
+        !autoScrollPaused &&
+        !autoScrollHeld &&
+        !chromeVisible &&
+        !showSmartScrollSheet &&
+        !isPagedMode
 
     // Keep screen on synced with preference
     val view = LocalView.current
@@ -285,6 +308,58 @@ fun ReaderScreen(
     DisposableEffect(view, settings.keepScreenOn) {
         view.keepScreenOn = settings.keepScreenOn
         onDispose { view.keepScreenOn = false }
+    }
+
+    // Lock highest native display refresh rate while actively auto-scrolling so LTPO displays don't drop to 30Hz/60Hz.
+    DisposableEffect(context, view, activelyAutoScrolling) {
+        val activity = context.findActivity()
+        val window = activity?.window
+        val prevModeId = window?.attributes?.preferredDisplayModeId ?: 0
+        if (activelyAutoScrolling) {
+            if (Build.VERSION.SDK_INT >= 35) {
+                runCatching { view.requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_HIGH }
+            }
+            if (activity != null && window != null) {
+                runCatching {
+                    val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        activity.display
+                    } else {
+                        @Suppress("DEPRECATION")
+                        activity.windowManager.defaultDisplay
+                    }
+                    val activeMode = display?.mode
+                    val bestMode = display?.supportedModes
+                        ?.filter {
+                            activeMode == null ||
+                                (it.physicalWidth == activeMode.physicalWidth && it.physicalHeight == activeMode.physicalHeight)
+                        }
+                        ?.maxByOrNull { it.refreshRate }
+                    if (bestMode != null) {
+                        val attrs = window.attributes
+                        if (attrs.preferredDisplayModeId != bestMode.modeId) {
+                            attrs.preferredDisplayModeId = bestMode.modeId
+                            window.attributes = attrs
+                        }
+                    }
+                }
+            }
+        }
+        onDispose {
+            if (activelyAutoScrolling) {
+                if (Build.VERSION.SDK_INT >= 35) {
+                    runCatching { view.requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT }
+                }
+                if (window != null) {
+                    runCatching {
+                        val attrs = window.attributes
+                        if (attrs.preferredDisplayModeId != prevModeId) {
+                            attrs.preferredDisplayModeId = prevModeId
+                            window.attributes = attrs
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // Per-reader brightness override (automatically restores system brightness on exit)
@@ -366,11 +441,12 @@ fun ReaderScreen(
         if (!autoScrolling) {
             autoScrollZone = null
             autoScrollHeld = false
+            subPixelOffset = 0f
             return@LaunchedEffect
         }
         if (isPagedMode) {
             while (latestAutoScrolling) {
-                while (latestAutoScrolling && (latestPaused || latestHeld || latestChromeVisible)) {
+                while (latestAutoScrolling && (latestPaused || latestHeld || latestChromeVisible || latestSmartSheetOpen)) {
                     if (latestHeld) autoScrollZone = ScrollPaceZone.Hold
                     delay(60L)
                 }
@@ -401,26 +477,28 @@ fun ReaderScreen(
                 } else {
                     null
                 }
-                autoScrollZone = if (!latestSmart) {
-                    ScrollPaceZone.Fixed
-                } else {
-                    profile?.let {
-                        when {
-                            it.totalWords >= 10f -> ScrollPaceZone.Read
-                            it.totalWords >= 1.5f -> ScrollPaceZone.Light
-                            else -> ScrollPaceZone.Art
-                        }
-                    }
-                }
                 var elapsedMs = 0L
                 while (latestAutoScrolling && pagerState.currentPage == pageIdx) {
-                    if (latestPaused || latestHeld || latestChromeVisible) {
+                    if (latestPaused || latestHeld || latestChromeVisible || latestSmartSheetOpen) {
                         if (latestHeld) autoScrollZone = ScrollPaceZone.Hold
                         delay(60L)
                         continue
                     }
+                    val cfg = latestSmartConfig
+                    val words = profile?.totalWords(cfg.discountSfx) ?: 0f
+                    autoScrollZone = if (!latestSmart) {
+                        ScrollPaceZone.Fixed
+                    } else {
+                        profile?.let {
+                            when {
+                                words >= 10f -> ScrollPaceZone.Read
+                                words >= 1.5f -> ScrollPaceZone.Light
+                                else -> ScrollPaceZone.Art
+                            }
+                        }
+                    }
                     val dwellMs = if (latestSmart && profile != null) {
-                        SmartScrollMath.pagedDwellMs(profile.totalWords, latestSpeed)
+                        SmartScrollMath.pagedDwellMs(words, latestSpeed, cfg)
                     } else {
                         (4_200L / latestSpeed.coerceAtLeast(0.4f)).toLong().coerceIn(1_200L, 10_000L)
                     }
@@ -429,87 +507,128 @@ fun ReaderScreen(
                     elapsedMs += 100L
                 }
                 if (latestAutoScrolling && pagerState.currentPage == pageIdx &&
-                    !latestPaused && !latestHeld && !latestChromeVisible
+                    !latestPaused && !latestHeld && !latestChromeVisible && !latestSmartSheetOpen
                 ) {
                     pagerState.animateScrollToPage(pageIdx + 1)
                 }
             }
         } else {
             var smoothedMult = 1.0f
-            var prevFrameNanos = 0L
+            var cachedTargetMult = 1.0f
+            var cachedZone: ScrollPaceZone? = null
+            var lastEvalNanos = 0L
             var lastZoneUpdateMs = 0L
+            var prevSmart = latestSmart
+            var prevConfig = latestSmartConfig
+
             while (latestAutoScrolling) {
-                val nowNanos = withFrameNanos { it }
-                if (latestPaused || latestHeld || latestChromeVisible) {
-                    prevFrameNanos = 0L
+                if (latestPaused || latestHeld || latestChromeVisible || latestSmartSheetOpen) {
                     if (latestHeld && autoScrollZone != ScrollPaceZone.Hold) {
                         autoScrollZone = ScrollPaceZone.Hold
                     }
+                    delay(48L)
                     continue
                 }
-                val dtSec = if (prevFrameNanos == 0L) {
-                    0f
-                } else {
-                    ((nowNanos - prevFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                }
-                prevFrameNanos = nowNanos
-                if (dtSec <= 0f) continue
+                try {
+                    // Single continuous scroll session keeps isScrollInProgress=true (no per-frame mutex flicker)
+                    // while subPixelOffset drives GPU translationY for buttery native 90/120/144Hz sub-pixel motion.
+                    listState.scroll(MutatePriority.Default) {
+                        var prevFrameNanos = 0L
+                        while (latestAutoScrolling && !latestPaused && !latestHeld && !latestChromeVisible && !latestSmartSheetOpen) {
+                            val nowNanos = withFrameNanos { it }
+                            val dtSec = if (prevFrameNanos == 0L) {
+                                0f
+                            } else {
+                                ((nowNanos - prevFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                            }
+                            prevFrameNanos = nowNanos
+                            if (dtSec <= 0f) continue
 
-                val targetMult: Float
-                val zone: ScrollPaceZone?
-                if (!latestSmart) {
-                    targetMult = 1.0f
-                    zone = ScrollPaceZone.Fixed
-                } else {
-                    val info = listState.layoutInfo
-                    val vpStart = info.viewportStartOffset.toFloat()
-                    val vpH = (info.viewportEndOffset - info.viewportStartOffset).toFloat().coerceAtLeast(1f)
-                    val focusTop = vpStart + vpH * 0.15f
-                    val focusBottom = vpStart + vpH * 0.80f
-                    val curStrips = latestStrips
-                    val slices = ArrayList<FocusSlice>(4)
-                    for (item in info.visibleItemsInfo) {
-                        val strip = curStrips.getOrNull(item.index) ?: continue
-                        val file = strip.file ?: continue
-                        val itemTop = item.offset.toFloat()
-                        val itemSize = item.size.toFloat().coerceAtLeast(1f)
-                        val overlapTop = maxOf(focusTop, itemTop)
-                        val overlapBottom = minOf(focusBottom, itemTop + itemSize)
-                        if (overlapBottom <= overlapTop) continue
-                        val profile = SmartScrollAnalyzer.getCached(
-                            SmartScrollAnalyzer.tileKey(file, strip.tile.top),
-                        ) ?: continue
-                        slices += FocusSlice(
-                            profile = profile,
-                            startFrac = (overlapTop - itemTop) / itemSize,
-                            endFrac = (overlapBottom - itemTop) / itemSize,
-                            overlapPx = overlapBottom - overlapTop,
-                        )
+                            val smartNow = latestSmart
+                            val cfgNow = latestSmartConfig
+                            val needEval = !smartNow ||
+                                smartNow != prevSmart ||
+                                cfgNow != prevConfig ||
+                                lastEvalNanos == 0L ||
+                                (nowNanos - lastEvalNanos) >= 60_000_000L
+
+                            if (needEval) {
+                                lastEvalNanos = nowNanos
+                                prevSmart = smartNow
+                                prevConfig = cfgNow
+                                if (!smartNow) {
+                                    cachedTargetMult = 1.0f
+                                    cachedZone = ScrollPaceZone.Fixed
+                                } else {
+                                    val info = listState.layoutInfo
+                                    val vpStart = info.viewportStartOffset.toFloat()
+                                    val vpH = (info.viewportEndOffset - info.viewportStartOffset).toFloat().coerceAtLeast(1f)
+                                    val focusTop = vpStart + vpH * 0.15f
+                                    val focusBottom = vpStart + vpH * 0.80f
+                                    val curStrips = latestStrips
+                                    val slices = ArrayList<FocusSlice>(4)
+                                    for (item in info.visibleItemsInfo) {
+                                        val strip = curStrips.getOrNull(item.index) ?: continue
+                                        val file = strip.file ?: continue
+                                        val itemTop = item.offset.toFloat()
+                                        val itemSize = item.size.toFloat().coerceAtLeast(1f)
+                                        val overlapTop = maxOf(focusTop, itemTop)
+                                        val overlapBottom = minOf(focusBottom, itemTop + itemSize)
+                                        if (overlapBottom <= overlapTop) continue
+                                        val profile = SmartScrollAnalyzer.getCached(
+                                            SmartScrollAnalyzer.tileKey(file, strip.tile.top),
+                                        ) ?: continue
+                                        slices += FocusSlice(
+                                            profile = profile,
+                                            startFrac = (overlapTop - itemTop) / itemSize,
+                                            endFrac = (overlapBottom - itemTop) / itemSize,
+                                            overlapPx = overlapBottom - overlapTop,
+                                        )
+                                    }
+                                    val pace = SmartScrollMath.evaluateFocusWindow(slices, focusBottom - focusTop, cfgNow)
+                                    cachedTargetMult = pace?.multiplier ?: 1.0f
+                                    cachedZone = pace?.zone
+                                }
+                            }
+
+                            smoothedMult = if (smartNow) {
+                                SmartScrollMath.smoothMultiplier(smoothedMult, cachedTargetMult, dtSec, cfgNow.transition)
+                            } else {
+                                1.0f
+                            }
+
+                            val nowMs = nowNanos / 1_000_000L
+                            if (nowMs - lastZoneUpdateMs >= 180L) {
+                                lastZoneUpdateMs = nowMs
+                                if (autoScrollZone != cachedZone) autoScrollZone = cachedZone
+                            }
+
+                            val exactPx = latestBasePxPerSec * latestSpeed * smoothedMult * dtSec
+                            val total = subPixelOffset + exactPx
+                            val wholePx = kotlin.math.floor(total.toDouble()).toInt()
+                            if (wholePx > 0) {
+                                val consumed = scrollBy(wholePx.toFloat())
+                                if (consumed < wholePx - 0.5f && !listState.canScrollForward) {
+                                    subPixelOffset = 0f
+                                    autoScrolling = false
+                                    break
+                                }
+                                subPixelOffset = (total - wholePx).coerceIn(0f, 0.999f)
+                            } else if (!listState.canScrollForward) {
+                                subPixelOffset = 0f
+                                autoScrolling = false
+                                break
+                            } else {
+                                subPixelOffset = total.coerceIn(0f, 0.999f)
+                            }
+                        }
                     }
-                    val pace = SmartScrollMath.evaluateFocusWindow(slices, focusBottom - focusTop)
-                    targetMult = pace?.multiplier ?: 1.0f
-                    zone = pace?.zone
-                }
-
-                smoothedMult = if (latestSmart) {
-                    SmartScrollMath.smoothMultiplier(smoothedMult, targetMult, dtSec)
-                } else {
-                    1.0f
-                }
-
-                val nowMs = nowNanos / 1_000_000L
-                if (nowMs - lastZoneUpdateMs >= 180L) {
-                    lastZoneUpdateMs = nowMs
-                    if (autoScrollZone != zone) autoScrollZone = zone
-                }
-
-                val pxPerTick = latestBasePxPerSec * latestSpeed * smoothedMult * dtSec
-                val consumed = listState.scrollBy(pxPerTick)
-                if (kotlin.math.abs(consumed) < 0.05f && !listState.canScrollForward) {
-                    autoScrolling = false
-                    break
+                } catch (_: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    subPixelOffset = 0f
                 }
             }
+            subPixelOffset = 0f
         }
     }
 
@@ -663,6 +782,7 @@ fun ReaderScreen(
                 if (source == NestedScrollSource.UserInput && kotlin.math.abs(available.y) > 4f) {
                     if (chromeVisible) chromeVisible = false
                     if (autoScrolling && !autoScrollPaused) autoScrollPaused = true
+                    subPixelOffset = 0f
                 }
                 return Offset.Zero
             }
@@ -680,6 +800,7 @@ fun ReaderScreen(
         val clamped = px.coerceIn(0, totalHeightPx)
         val target = stripStarts.indexOfLast { it <= clamped }.coerceAtLeast(0)
         val delta = (clamped - stripStarts[target]).coerceAtLeast(0)
+        subPixelOffset = 0f
         scope.launch { listState.scrollToItem(target, delta) }
     }
 
@@ -716,7 +837,9 @@ fun ReaderScreen(
                             awaitEachGesture {
                                 awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                                 try {
-                                    if (latestAutoScrolling && !latestPaused && !latestChromeVisible) {
+                                    if (latestAutoScrolling && !latestPaused && !latestChromeVisible &&
+                                        !latestSmartSheetOpen && latestSmartConfig.holdToPause
+                                    ) {
                                         autoScrollHeld = true
                                     }
                                     do {
@@ -756,7 +879,7 @@ fun ReaderScreen(
                         },
                         onLongPressPage = { idx, file -> panelMenuTarget = idx to file },
                         onRetryPage = { viewModel.retryPage(it) },
-                        suppressLongPress = { latestAutoScrolling && !latestPaused },
+                        suppressLongPress = { latestAutoScrolling && !latestPaused && latestSmartConfig.holdToPause },
                         endOfChapterSlot = {
                             EndOfChapterFooter(
                                 seriesTitle = viewModel.seriesTitle,
@@ -793,7 +916,7 @@ fun ReaderScreen(
                                         }
                                     },
                                     onLongPress = {
-                                        if (latestAutoScrolling && !latestPaused) return@detectTapGestures
+                                        if (latestAutoScrolling && !latestPaused && latestSmartConfig.holdToPause) return@detectTapGestures
                                         val visIdx = listState.firstVisibleItemIndex.coerceIn(0, strips.lastIndex.coerceAtLeast(0))
                                         val strip = strips.getOrNull(visIdx)
                                         val file = strip?.file
@@ -856,11 +979,15 @@ fun ReaderScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
                                 .fillMaxSize()
+                                .preferredFrameRate(
+                                    if (activelyAutoScrolling) FrameRateCategory.High else FrameRateCategory.Default,
+                                )
                                 .nestedScroll(autoHideOnScroll)
                                 .graphicsLayer {
                                     scaleX = zoomScale * cropScale
                                     scaleY = zoomScale
                                     translationX = zoomOffsetX
+                                    translationY = -subPixelOffset * zoomScale
                                 },
                         ) {
                             itemsIndexed(
@@ -924,7 +1051,7 @@ fun ReaderScreen(
                 // Subtle persistent thin reading progress bar + chapter read % pill when chrome is hidden
                 if (settings.showProgressBar && !chromeVisible) {
                     LinearProgressIndicator(
-                        progress = { scrollFraction },
+                        progress = { scrollFractionState.value },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(2.5.dp)
@@ -934,23 +1061,16 @@ fun ReaderScreen(
                     )
                 }
                 if (settings.showPercentBadge && !chromeVisible && !autoScrolling) {
-                    val hudLabel = if (isPagedMode && pages.isNotEmpty()) {
-                        "${(pagerState.currentPage + 1).coerceAtMost(pages.size)}/${pages.size} · $readPercent%"
-                    } else {
-                        "Ch. ${number.chapterKey()} · $readPercent%"
-                    }
-                    Text(
-                        text = hudLabel,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White.copy(alpha = 0.86f),
+                    ReaderPercentBadge(
+                        readPercentState = readPercentState,
+                        isPagedMode = isPagedMode,
+                        currentPageProvider = { pagerState.currentPage },
+                        totalPages = pages.size,
+                        chapterNumber = number,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .navigationBarsPadding()
-                            .padding(end = 10.dp, bottom = 10.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color.Black.copy(alpha = 0.56f))
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                            .padding(end = 10.dp, bottom = 10.dp),
                     )
                 }
 
@@ -974,12 +1094,14 @@ fun ReaderScreen(
                         onToggleSmart = {
                             viewModel.updateSettings { it.copy(smartAutoScroll = !it.smartAutoScroll) }
                         },
+                        onOpenSmartSettings = { showSmartScrollSheet = true },
                         onChangeSpeed = { sp -> viewModel.updateSettings { it.copy(autoScrollSpeed = sp) } },
                         onStop = {
                             autoScrolling = false
                             autoScrollPaused = false
                             autoScrollHeld = false
                             autoScrollZone = null
+                            subPixelOffset = 0f
                         },
                     )
                 }
@@ -1285,7 +1407,7 @@ fun ReaderScreen(
                                 }
                                 Spacer(Modifier.width(8.dp))
                                 Slider(
-                                    value = scrollFraction,
+                                    value = scrollFractionState.value,
                                     onValueChange = { frac ->
                                         scrollToPixel((frac * maxScrollPx).toInt())
                                     },
@@ -1298,7 +1420,7 @@ fun ReaderScreen(
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    text = "$readPercent% read",
+                                    text = "${readPercentState.value}% read",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = AsuraAccent,
                                     fontWeight = FontWeight.SemiBold,
@@ -1431,13 +1553,28 @@ fun ReaderScreen(
                 autoScrolling = !autoScrolling
                 autoScrollPaused = false
                 autoScrollHeld = false
+                if (!autoScrolling) subPixelOffset = 0f
                 if (autoScrolling) {
                     showSettingsSheet = false
                     chromeVisible = false
                 }
             },
+            onOpenSmartSettings = {
+                showSettingsSheet = false
+                showSmartScrollSheet = true
+            },
             onUpdate = viewModel::updateSettings,
             onDismiss = { showSettingsSheet = false },
+        )
+    }
+
+    if (showSmartScrollSheet) {
+        SmartScrollSettingsSheet(
+            config = settings.smartScroll,
+            onUpdate = { transform ->
+                viewModel.updateSettings { cur -> cur.copy(smartScroll = transform(cur.smartScroll).coerced()) }
+            },
+            onDismiss = { showSmartScrollSheet = false },
         )
     }
 
@@ -1898,12 +2035,40 @@ private fun ChapterPickerSheet(
     }
 }
 
+@Composable
+private fun ReaderPercentBadge(
+    readPercentState: State<Int>,
+    isPagedMode: Boolean,
+    currentPageProvider: () -> Int,
+    totalPages: Int,
+    chapterNumber: Double,
+    modifier: Modifier = Modifier,
+) {
+    val pct = readPercentState.value
+    val hudLabel = if (isPagedMode && totalPages > 0) {
+        "${(currentPageProvider() + 1).coerceAtMost(totalPages)}/$totalPages · $pct%"
+    } else {
+        "Ch. ${chapterNumber.chapterKey()} · $pct%"
+    }
+    Text(
+        text = hudLabel,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = Color.White.copy(alpha = 0.86f),
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color.Black.copy(alpha = 0.56f))
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReaderSettingsSheet(
     settings: ReaderSettings,
     autoScrolling: Boolean,
     onToggleAutoScroll: () -> Unit,
+    onOpenSmartSettings: () -> Unit,
     onUpdate: ((ReaderSettings) -> ReaderSettings) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -2028,6 +2193,41 @@ private fun ReaderSettingsSheet(
                         style = MaterialTheme.typography.labelSmall,
                         color = AsuraTextSubtle,
                     )
+                    Spacer(Modifier.height(8.dp))
+                    val sc = settings.smartScroll
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(AsuraSurfaceHigh)
+                            .border(1.dp, AsuraOutline, RoundedCornerShape(10.dp))
+                            .clickable(onClick = onOpenSmartSettings)
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = "Customize Smart Scroll states",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                            )
+                            Text(
+                                text = "Skip ${formatMultiplier(sc.skipMultiplier)} · Art ${formatMultiplier(sc.artMultiplier)} · Light ${formatMultiplier(sc.lightMultiplier)} · Read ${formatMultiplier(sc.readMultiplier)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AsuraAccent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.NavigateNext,
+                            contentDescription = "Customize Smart Scroll states",
+                            tint = AsuraTextMuted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(
