@@ -667,6 +667,31 @@ class LibraryRepository(
             )
         }
 
+    /** Returns the online cache folder for a chapter (creating it on demand). */
+    fun onlineCacheDir(seriesId: Long, number: Double): File =
+        File(context.cacheDir, "online/$seriesId/${number.chapterKey()}").also { it.mkdirs() }
+
+    /** Returns an already-cached local file for a page if present and non-empty. */
+    fun cachedPageFile(seriesId: Long, number: Double, index: Int): File? {
+        val file = File(context.cacheDir, "online/$seriesId/${number.chapterKey()}/${pageFileName(index)}")
+        return file.takeIf { it.exists() && it.length() > 0L }
+    }
+
+    /** Downloads a single online chapter page into the online cache and returns its local file. */
+    suspend fun cacheSinglePage(
+        seriesId: Long,
+        number: Double,
+        index: Int,
+        url: String,
+    ): File = withContext(Dispatchers.IO) {
+        val directory = onlineCacheDir(seriesId, number)
+        val target = File(directory, pageFileName(index))
+        if (!target.exists() || target.length() == 0L) {
+            api.downloadImage(url, target)
+        }
+        target
+    }
+
     /**
      * Pulls an online chapter into the cache so the reader can slice it into tiles. Files
      * are reused between reads, so flicking back to a chapter is instant.

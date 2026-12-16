@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.ThumbDown
@@ -82,9 +84,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -584,26 +590,48 @@ fun CommentComposerBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .background(AsuraBg)
-                .border(1.dp, AsuraOutline, RoundedCornerShape(8.dp))
+                .border(1.dp, AsuraOutline, RoundedCornerShape(12.dp))
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                text = "Sign in to post comments, reply, and vote.",
-                style = MaterialTheme.typography.bodySmall,
-                color = AsuraTextMuted,
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(AsuraPurple.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.ChatBubbleOutline,
+                    contentDescription = null,
+                    tint = AsuraAccent,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Join the discussion",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                )
+                Text(
+                    text = "Sign in to comment, reply, and vote.",
+                    fontSize = 11.5.sp,
+                    color = AsuraTextSubtle,
+                )
+            }
             Button(
                 onClick = onSignIn,
-                shape = RoundedCornerShape(6.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(8.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                modifier = Modifier.height(34.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = AsuraPurple),
             ) {
-                Text("Sign in", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text("Sign in", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
         }
         return
@@ -612,109 +640,49 @@ fun CommentComposerBar(
     val previewUrl = attachedGif ?: attachedImage
     val canSend = (text.isNotBlank() || previewUrl != null) && !posting && !uploadingImage
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (previewUrl != null) {
-            MediaAttachmentPreview(
-                url = previewUrl,
-                badge = if (attachedGif != null) "GIF" else "IMAGE",
-                onRemove = {
-                    attachedGif = null
-                    attachedImage = null
-                },
-            )
-        }
-        if (mediaError != null) {
-            Text(
-                text = mediaError.orEmpty(),
-                fontSize = 11.sp,
-                color = AsuraDropped,
-                modifier = Modifier.clickable { mediaError = null },
-            )
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            OutlinedTextField(
-                value = text,
-                onValueChange = onTextChange,
-                modifier = Modifier.weight(1f),
-                placeholder = { Text(placeholder, fontSize = 13.sp, color = AsuraTextSubtle) },
-                maxLines = 4,
-                shape = RoundedCornerShape(8.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = AsuraBg,
-                    unfocusedContainerColor = AsuraBg,
-                    focusedBorderColor = AsuraPurple,
-                    unfocusedBorderColor = AsuraOutline,
-                ),
-            )
-            IconButton(
-                onClick = { showGifPicker = true },
-                enabled = !posting && !uploadingImage,
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (attachedGif != null) AsuraPurple.copy(alpha = 0.25f) else AsuraSurfaceHigh),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.GifBox,
-                    contentDescription = "Attach GIF",
-                    tint = if (attachedGif != null) AsuraAccent else AsuraTextMuted,
-                    modifier = Modifier.size(20.dp),
+    UnifiedCommentComposerCard(
+        state = ComposerCardState(
+            text = text,
+            placeholder = placeholder,
+            submitLabel = "Post",
+            canSubmit = canSend,
+            submitting = posting,
+            uploadingImage = uploadingImage,
+            gifSelected = attachedGif != null,
+            imageSelected = attachedImage != null,
+            previewUrl = previewUrl,
+            previewBadge = if (attachedGif != null) "GIF" else "IMAGE",
+            errorText = mediaError,
+            showSpoilerButton = true,
+            containerColor = AsuraBg,
+            minLines = 2,
+        ),
+        callbacks = ComposerCardCallbacks(
+            onTextChange = onTextChange,
+            onOpenGif = { showGifPicker = true },
+            onOpenImage = {
+                photoPicker.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                 )
-            }
-            IconButton(
-                onClick = {
-                    photoPicker.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                    )
-                },
-                enabled = !posting && !uploadingImage,
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (attachedImage != null) AsuraPurple.copy(alpha = 0.25f) else AsuraSurfaceHigh),
-            ) {
-                if (uploadingImage) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = AsuraAccent)
-                } else {
-                    Icon(
-                        imageVector = Icons.Outlined.Image,
-                        contentDescription = "Upload image",
-                        tint = if (attachedImage != null) AsuraAccent else AsuraTextMuted,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-            IconButton(
-                onClick = {
-                    val gif = attachedGif
-                    val img = attachedImage
-                    attachedGif = null
-                    attachedImage = null
-                    onSubmit(gif, img)
-                },
-                enabled = canSend,
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (canSend) AsuraPurple else AsuraSurfaceHigh),
-            ) {
-                if (posting) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
-                } else {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Send,
-                        contentDescription = "Post comment",
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-        }
-    }
+            },
+            onInsertSpoiler = {
+                val sep = if (text.isNotEmpty() && !text.endsWith(" ") && !text.endsWith("\n")) " " else ""
+                onTextChange("$text${sep}||spoiler||")
+            },
+            onRemoveMedia = {
+                attachedGif = null
+                attachedImage = null
+            },
+            onDismissError = { mediaError = null },
+            onSubmit = {
+                val gif = attachedGif
+                val img = attachedImage
+                attachedGif = null
+                attachedImage = null
+                onSubmit(gif, img)
+            },
+        ),
+    )
 
     if (showGifPicker) {
         GifPickerDialog(
@@ -726,6 +694,281 @@ fun CommentComposerBar(
                 showGifPicker = false
             },
             onDismiss = { showGifPicker = false },
+        )
+    }
+}
+
+private data class ComposerCardState(
+    val text: String,
+    val placeholder: String,
+    val submitLabel: String,
+    val canSubmit: Boolean,
+    val submitting: Boolean,
+    val uploadingImage: Boolean,
+    val gifSelected: Boolean,
+    val imageSelected: Boolean,
+    val previewUrl: String?,
+    val previewBadge: String,
+    val errorText: String?,
+    val showSpoilerButton: Boolean,
+    val containerColor: Color,
+    val minLines: Int,
+    val replyTargetUsername: String? = null,
+)
+
+private data class ComposerCardCallbacks(
+    val onTextChange: (String) -> Unit,
+    val onCancelReply: (() -> Unit)? = null,
+    val onOpenGif: () -> Unit,
+    val onOpenImage: () -> Unit,
+    val onInsertSpoiler: (() -> Unit)? = null,
+    val onRemoveMedia: () -> Unit,
+    val onDismissError: () -> Unit,
+    val onSubmit: () -> Unit,
+)
+
+/**
+ * Clean, website-inspired unified composer card: full-width borderless input on top,
+ * attached media preview inline, hairline divider, and compact pill toolbar + primary CTA below.
+ */
+@Composable
+private fun UnifiedCommentComposerCard(
+    state: ComposerCardState,
+    callbacks: ComposerCardCallbacks,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val borderColor = if (focused) AsuraPurple else AsuraOutline
+    val shape = RoundedCornerShape(12.dp)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(state.containerColor)
+            .border(1.dp, borderColor, shape),
+    ) {
+        if (state.replyTargetUsername != null && callbacks.onCancelReply != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(AsuraPurple.copy(alpha = 0.09f))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "Replying to @${state.replyTargetUsername}",
+                    fontSize = 11.5.sp,
+                    color = AsuraAccent,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(onClick = callbacks.onCancelReply)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Cancel reply",
+                        tint = AsuraTextMuted,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text("Cancel", fontSize = 11.sp, color = AsuraTextMuted, fontWeight = FontWeight.Medium)
+                }
+            }
+            HorizontalDivider(color = AsuraOutline.copy(alpha = 0.55f), thickness = 1.dp)
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = if (state.minLines >= 2) 56.dp else 42.dp)
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+        ) {
+            if (state.text.isEmpty()) {
+                Text(
+                    text = state.placeholder,
+                    fontSize = 13.5.sp,
+                    lineHeight = 19.sp,
+                    color = AsuraTextSubtle,
+                )
+            }
+            BasicTextField(
+                value = state.text,
+                onValueChange = callbacks.onTextChange,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { focused = it.isFocused },
+                textStyle = TextStyle(
+                    color = Color.White,
+                    fontSize = 13.5.sp,
+                    lineHeight = 19.sp,
+                ),
+                cursorBrush = SolidColor(AsuraPurple),
+                minLines = state.minLines,
+                maxLines = 5,
+            )
+        }
+
+        if (state.previewUrl != null) {
+            Box(modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp)) {
+                MediaAttachmentPreview(
+                    url = state.previewUrl,
+                    badge = state.previewBadge,
+                    onRemove = callbacks.onRemoveMedia,
+                )
+            }
+        }
+
+        if (state.errorText != null) {
+            Text(
+                text = state.errorText,
+                fontSize = 11.sp,
+                color = AsuraDropped,
+                modifier = Modifier
+                    .padding(horizontal = 12.dp)
+                    .padding(bottom = 8.dp)
+                    .clickable(onClick = callbacks.onDismissError),
+            )
+        }
+
+        HorizontalDivider(color = AsuraOutline.copy(alpha = 0.55f), thickness = 1.dp)
+
+        ComposerActionToolbar(state = state, callbacks = callbacks)
+    }
+}
+
+@Composable
+private fun ComposerActionToolbar(
+    state: ComposerCardState,
+    callbacks: ComposerCardCallbacks,
+) {
+    val actionsEnabled = !state.submitting && !state.uploadingImage
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        ComposerToolChip(
+            icon = Icons.Default.GifBox,
+            label = "GIF",
+            active = state.gifSelected,
+            enabled = actionsEnabled,
+            onClick = callbacks.onOpenGif,
+        )
+        ComposerToolChip(
+            icon = Icons.Outlined.Image,
+            label = "Image",
+            active = state.imageSelected,
+            loading = state.uploadingImage,
+            enabled = actionsEnabled,
+            onClick = callbacks.onOpenImage,
+        )
+        if (state.showSpoilerButton && callbacks.onInsertSpoiler != null) {
+            ComposerToolChip(
+                icon = Icons.Default.VisibilityOff,
+                label = "Spoiler",
+                active = false,
+                enabled = actionsEnabled,
+                onClick = callbacks.onInsertSpoiler,
+            )
+        }
+        Spacer(Modifier.weight(1f))
+        Button(
+            onClick = callbacks.onSubmit,
+            enabled = state.canSubmit,
+            shape = RoundedCornerShape(8.dp),
+            contentPadding = PaddingValues(horizontal = 13.dp, vertical = 0.dp),
+            modifier = Modifier.height(32.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = AsuraPurple,
+                contentColor = Color.White,
+                disabledContainerColor = AsuraSurfaceHigh,
+                disabledContentColor = AsuraTextSubtle,
+            ),
+        ) {
+            if (state.submitting) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 2.dp,
+                    color = Color.White,
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Send,
+                    contentDescription = null,
+                    modifier = Modifier.size(13.dp),
+                )
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = state.submitLabel,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ComposerToolChip(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    enabled: Boolean,
+    loading: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val chipShape = RoundedCornerShape(8.dp)
+    val bg = when {
+        active -> AsuraPurple.copy(alpha = 0.22f)
+        else -> AsuraSurfaceHigh.copy(alpha = 0.72f)
+    }
+    val fg = when {
+        !enabled -> AsuraTextSubtle
+        active -> AsuraAccent
+        else -> AsuraTextMuted
+    }
+    val border = if (active) AsuraPurple.copy(alpha = 0.65f) else Color.Transparent
+
+    Row(
+        modifier = Modifier
+            .height(32.dp)
+            .clip(chipShape)
+            .background(bg)
+            .border(1.dp, border, chipShape)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (loading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(13.dp),
+                strokeWidth = 1.8.dp,
+                color = AsuraAccent,
+            )
+        } else {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = fg,
+                modifier = Modifier.size(15.dp),
+            )
+        }
+        Text(
+            text = label,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = fg,
         )
     }
 }
@@ -1035,33 +1278,61 @@ private fun CommentBodyContent(
     onOpenMedia: (String) -> Unit,
 ) {
     if (editing) {
-        OutlinedTextField(
-            value = editText,
-            onValueChange = onEditTextChange,
-            modifier = Modifier.fillMaxWidth(),
-            maxLines = 5,
-            shape = RoundedCornerShape(6.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = AsuraSurface,
-                unfocusedContainerColor = AsuraSurface,
-                focusedBorderColor = AsuraPurple,
-                unfocusedBorderColor = AsuraOutline,
-            ),
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-            horizontalArrangement = Arrangement.End,
+        var focused by remember { mutableStateOf(false) }
+        val editShape = RoundedCornerShape(10.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(editShape)
+                .background(AsuraSurface)
+                .border(1.dp, if (focused) AsuraPurple else AsuraOutline, editShape),
         ) {
-            TextButton(onClick = onCancelEdit) {
-                Text("Cancel", fontSize = 12.sp)
-            }
-            Button(
-                onClick = onSaveEdit,
-                enabled = editText.isNotBlank(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = AsuraPurple),
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
-                Text("Save", fontSize = 12.sp)
+                BasicTextField(
+                    value = editText,
+                    onValueChange = onEditTextChange,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { focused = it.isFocused },
+                    textStyle = TextStyle(color = Color.White, fontSize = 13.5.sp, lineHeight = 19.sp),
+                    cursorBrush = SolidColor(AsuraPurple),
+                    maxLines = 5,
+                )
+            }
+            HorizontalDivider(color = AsuraOutline.copy(alpha = 0.55f), thickness = 1.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(
+                    onClick = onCancelEdit,
+                    modifier = Modifier.height(30.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                ) {
+                    Text("Cancel", fontSize = 12.sp, color = AsuraTextMuted)
+                }
+                Button(
+                    onClick = onSaveEdit,
+                    enabled = editText.isNotBlank(),
+                    shape = RoundedCornerShape(7.dp),
+                    modifier = Modifier.height(30.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = AsuraPurple,
+                        disabledContainerColor = AsuraSurfaceHigh,
+                        disabledContentColor = AsuraTextSubtle,
+                    ),
+                ) {
+                    Text("Save", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
         return
@@ -1254,6 +1525,7 @@ private fun InlineReplyComposer(
     var replyGif by remember { mutableStateOf<String?>(null) }
     var replyImage by remember { mutableStateOf<String?>(null) }
     var replyUploading by remember { mutableStateOf(false) }
+    var replyError by remember { mutableStateOf<String?>(null) }
     var showGifPicker by remember { mutableStateOf(false) }
 
     val photoPicker = rememberLauncherForActivityResult(
@@ -1261,6 +1533,7 @@ private fun InlineReplyComposer(
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         replyUploading = true
+        replyError = null
         scope.launch {
             runCatching {
                 val (bytes, name, mime) = readUriBytes(context, uri)
@@ -1268,6 +1541,8 @@ private fun InlineReplyComposer(
             }.onSuccess { url ->
                 replyImage = url
                 replyGif = null
+            }.onFailure { err ->
+                replyError = err.message ?: "Could not upload image."
             }
             replyUploading = false
         }
@@ -1277,100 +1552,46 @@ private fun InlineReplyComposer(
     val canReply = (replyText.isNotBlank() || preview != null) && !replyUploading
 
     Spacer(Modifier.height(8.dp))
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = "Replying to @$targetUsername",
-                fontSize = 11.sp,
-                color = AsuraAccent,
-                fontWeight = FontWeight.Medium,
-            )
-            Text(
-                text = "Cancel",
-                fontSize = 11.sp,
-                color = AsuraTextSubtle,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .clickable(onClick = onCancel)
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-            )
-        }
-        if (preview != null) {
-            MediaAttachmentPreview(
-                url = preview,
-                badge = if (replyGif != null) "GIF" else "IMAGE",
-                onRemove = {
-                    replyGif = null
-                    replyImage = null
-                },
-            )
-        }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            OutlinedTextField(
-                value = replyText,
-                onValueChange = { replyText = it },
-                modifier = Modifier.weight(1f),
-                placeholder = { Text("Reply to $targetUsername…", fontSize = 12.sp, color = AsuraTextSubtle) },
-                maxLines = 3,
-                shape = RoundedCornerShape(6.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = AsuraSurface,
-                    unfocusedContainerColor = AsuraSurface,
-                    focusedBorderColor = AsuraPurple,
-                    unfocusedBorderColor = AsuraOutline,
-                ),
-            )
-            IconButton(
-                onClick = { showGifPicker = true },
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(if (replyGif != null) AsuraPurple.copy(alpha = 0.25f) else AsuraSurfaceHigh),
-            ) {
-                Icon(Icons.Default.GifBox, contentDescription = "Reply with GIF", tint = AsuraTextMuted, modifier = Modifier.size(18.dp))
-            }
-            IconButton(
-                onClick = {
-                    photoPicker.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                    )
-                },
-                enabled = !replyUploading,
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(if (replyImage != null) AsuraPurple.copy(alpha = 0.25f) else AsuraSurfaceHigh),
-            ) {
-                if (replyUploading) {
-                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = AsuraAccent)
-                } else {
-                    Icon(Icons.Outlined.Image, contentDescription = "Reply with image", tint = AsuraTextMuted, modifier = Modifier.size(18.dp))
-                }
-            }
-            IconButton(
-                onClick = {
-                    onSubmit(replyText, replyGif, replyImage)
-                    replyText = ""
-                    replyGif = null
-                    replyImage = null
-                },
-                enabled = canReply,
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(if (canReply) AsuraPurple else AsuraSurfaceHigh),
-            ) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send reply", tint = Color.White, modifier = Modifier.size(16.dp))
-            }
-        }
-    }
+    UnifiedCommentComposerCard(
+        state = ComposerCardState(
+            text = replyText,
+            placeholder = "Write a reply to $targetUsername…",
+            submitLabel = "Reply",
+            canSubmit = canReply,
+            submitting = false,
+            uploadingImage = replyUploading,
+            gifSelected = replyGif != null,
+            imageSelected = replyImage != null,
+            previewUrl = preview,
+            previewBadge = if (replyGif != null) "GIF" else "IMAGE",
+            errorText = replyError,
+            showSpoilerButton = false,
+            containerColor = AsuraSurface,
+            minLines = 1,
+            replyTargetUsername = targetUsername,
+        ),
+        callbacks = ComposerCardCallbacks(
+            onTextChange = { replyText = it },
+            onCancelReply = onCancel,
+            onOpenGif = { showGifPicker = true },
+            onOpenImage = {
+                photoPicker.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                )
+            },
+            onRemoveMedia = {
+                replyGif = null
+                replyImage = null
+            },
+            onDismissError = { replyError = null },
+            onSubmit = {
+                onSubmit(replyText, replyGif, replyImage)
+                replyText = ""
+                replyGif = null
+                replyImage = null
+            },
+        ),
+    )
 
     if (showGifPicker) {
         GifPickerDialog(

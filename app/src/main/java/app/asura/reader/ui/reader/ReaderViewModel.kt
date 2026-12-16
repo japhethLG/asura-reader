@@ -14,8 +14,10 @@ import app.asura.reader.data.remote.CommentTarget
 import app.asura.reader.data.remote.SeriesSummary
 import app.asura.reader.data.remote.chapterKey
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -45,11 +47,17 @@ object ChapterNeighbors {
         chapters.filter { it.number > current }.minByOrNull { it.number }
 }
 
-/** A page backed by a local file, with the pixel size the tiler needs. */
+/**
+ * One page slot in the reader. [file] is null while the page is still streaming from CDN;
+ * as soon as each panel resolves, its slot updates in-place so the first panel displays
+ * immediately without waiting for the entire chapter.
+ */
 data class ReaderPageFile(
-    val file: File,
+    val file: File?,
+    val url: String? = null,
     val width: Int,
     val height: Int,
+    val failed: Boolean = false,
 )
 
 class ReaderViewModel(
@@ -90,11 +98,12 @@ class ReaderViewModel(
     var initialOffset by mutableStateOf(0)
         private set
 
-    /** Non-null while an online chapter is being cached: (done, total). */
+    /** Kept as null now that chapters stream progressively; retained for compatibility. */
     private val preparingState = MutableStateFlow<Pair<Int, Int>?>(null)
     val preparing: StateFlow<Pair<Int, Int>?> = preparingState
 
     private var preloadedNext = false
+    private var streamJob: Job? = null
 
     val chapterLabel: String get() = number.chapterKey()
 
@@ -109,6 +118,7 @@ class ReaderViewModel(
     }
 
     fun load() {
+        streamJob?.cancel()
         viewModelScope.launch {
             loading = true
             error = null
@@ -133,7 +143,6 @@ class ReaderViewModel(
 
             runCatching { repo.reader(seriesId, number) }
                 .onSuccess { content ->
-                    pages = localize(content.pages)
                     chapters = content.chapters
                     recommended = content.recommended
                     offline = content.offline
@@ -145,9 +154,33 @@ class ReaderViewModel(
                         0
                     }
 
+                    // Populate initial slots immediately using offline/cached files where available,
+                    // so already-cached pages render on frame 0 and uncached panels stream in as
+                    // each one resolves (first panel shown immediately!).
+                    val initialSlots = withContext(Dispatchers.IO) {
+                        content.pages.mapIndexed { index, page ->
+                            val existing = page.file ?: repo.cachedPageFile(seriesId, number, index)
+                            val size = if (existing != null && (page.width <= 0 || page.height <= 0)) {
+                                Tiles.dimensions(existing)
+                            } else {
+                                null
+                            }
+                            ReaderPageFile(
+                                file = existing,
+                                url = page.url,
+                                width = page.width.takeIf { it > 0 } ?: size?.first ?: 0,
+                                height = page.height.takeIf { it > 0 } ?: size?.second ?: 0,
+                            )
+                        }
+                    }
+                    pages = initialSlots
+                    loading = false
+
                     // Mark this chapter as read as soon as it opens successfully.
                     repo.markChapterRead(seriesId, number, read = true)
-                    loading = false
+
+                    // Stream remaining remote panels concurrently (3 workers, prioritized top-down).
+                    startProgressiveStream(content.pages, initialSlots)
                 }
                 .onFailure {
                     preparingState.value = null
@@ -157,38 +190,73 @@ class ReaderViewModel(
         }
     }
 
-    /**
-     * Turns remote page URLs into local files. Tiling needs a file to seek in, and this
-     * also makes a re-read instant.
-     */
-    private suspend fun localize(remote: List<ReaderPage>): List<ReaderPageFile> {
-        if (remote.all { it.file != null }) {
-            return remote.map { page ->
-                val file = page.file!!
-                val size = withContext(Dispatchers.IO) { Tiles.dimensions(file) }
-                ReaderPageFile(
-                    file = file,
-                    width = page.width.takeIf { it > 0 } ?: size?.first ?: 0,
-                    height = page.height.takeIf { it > 0 } ?: size?.second ?: 0,
-                )
+    private fun startProgressiveStream(
+        remote: List<ReaderPage>,
+        initialSlots: List<ReaderPageFile>,
+    ) {
+        val pendingIndices = initialSlots.indices.filter { initialSlots[it].file == null && remote[it].url != null }
+        if (pendingIndices.isEmpty()) return
+
+        streamJob = viewModelScope.launch {
+            val cursor = AtomicInteger(0)
+            val workers = minOf(3, pendingIndices.size)
+            repeat(workers) {
+                launch(Dispatchers.IO) {
+                    while (true) {
+                        val pos = cursor.getAndIncrement()
+                        if (pos >= pendingIndices.size) break
+                        val index = pendingIndices[pos]
+                        val url = remote[index].url ?: continue
+                        fetchAndResolvePage(index, url)
+                    }
+                }
             }
         }
+    }
 
-        preparingState.value = 0 to remote.size
-        val files = repo.cachePages(seriesId, number, remote) { done, total ->
-            preparingState.value = done to total
+    fun retryPage(index: Int) {
+        val slot = pages.getOrNull(index) ?: return
+        val url = slot.url ?: return
+        updateSlot(index) { it.copy(failed = false) }
+        viewModelScope.launch(Dispatchers.IO) {
+            fetchAndResolvePage(index, url)
         }
-        preparingState.value = null
+    }
 
-        return files.mapIndexed { index, file ->
-            val page = remote[index]
-            val size = withContext(Dispatchers.IO) { Tiles.dimensions(file) }
-            ReaderPageFile(
-                file = file,
-                width = page.width.takeIf { it > 0 } ?: size?.first ?: 0,
-                height = page.height.takeIf { it > 0 } ?: size?.second ?: 0,
-            )
+    private suspend fun fetchAndResolvePage(index: Int, url: String) {
+        runCatching {
+            val file = repo.cacheSinglePage(seriesId, number, index, url)
+            val current = pages.getOrNull(index)
+            val dims = if (current == null || current.width <= 0 || current.height <= 0) {
+                Tiles.dimensions(file)
+            } else {
+                null
+            }
+            file to dims
+        }.onSuccess { (file, dims) ->
+            withContext(Dispatchers.Main) {
+                updateSlot(index) { existing ->
+                    existing.copy(
+                        file = file,
+                        width = existing.width.takeIf { it > 0 } ?: dims?.first ?: 0,
+                        height = existing.height.takeIf { it > 0 } ?: dims?.second ?: 0,
+                        failed = false,
+                    )
+                }
+            }
+        }.onFailure {
+            withContext(Dispatchers.Main) {
+                updateSlot(index) { existing -> existing.copy(failed = true) }
+            }
         }
+    }
+
+    private fun updateSlot(index: Int, transform: (ReaderPageFile) -> ReaderPageFile) {
+        val current = pages
+        if (index !in current.indices) return
+        val mutable = current.toMutableList()
+        mutable[index] = transform(mutable[index])
+        pages = mutable
     }
 
     fun saveProgress(offsetPx: Int) {

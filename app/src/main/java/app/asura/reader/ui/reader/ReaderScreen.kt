@@ -152,13 +152,14 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** One renderable slice: a tile of a page, resolved to a file on disk. */
+/** One renderable slice: a tile of a page, or a progressive loading/retry placeholder slot. */
 private data class Strip(
     val pageIndex: Int,
     val isPageEnd: Boolean,
-    val file: File,
+    val file: File?,
     val pageWidth: Int,
     val tile: Tile,
+    val failed: Boolean = false,
 )
 
 @Composable
@@ -460,18 +461,22 @@ fun ReaderScreen(
                                 translationX = zoomOffsetX
                             },
                     ) {
-                        itemsIndexed(strips) { _, strip ->
+                        itemsIndexed(
+                            items = strips,
+                            key = { _, s -> "${s.pageIndex}-${s.tile.top}-${s.file != null}" },
+                        ) { _, strip ->
                             val sample = remember(strip.pageWidth, contentWidthPx) {
                                 Tiles.sampleFor(strip.pageWidth, contentWidthPx)
                             }
                             val aspect = if (strip.pageWidth > 0 && strip.tile.height > 0) {
                                 strip.pageWidth.toFloat() / strip.tile.height
                             } else {
-                                1f
+                                0.65f
                             }
                             StripImage(
                                 strip = strip,
                                 sample = sample,
+                                onRetry = { viewModel.retryPage(strip.pageIndex) },
                                 modifier = Modifier
                                     .fillMaxWidth(widthFraction)
                                     .aspectRatio(aspect),
@@ -1457,16 +1462,32 @@ private fun SettingSwitchRow(
 
 private fun buildStrips(pages: List<ReaderPageFile>): List<Strip> = buildList {
     pages.forEachIndexed { index, page ->
-        if (page.height <= 0) return@forEachIndexed
-        val tiles = Tiles.split(page.height)
+        val w = page.width.takeIf { it > 0 } ?: 800
+        val h = page.height.takeIf { it > 0 } ?: 1280
+        val file = page.file
+        if (file == null) {
+            add(
+                Strip(
+                    pageIndex = index,
+                    isPageEnd = true,
+                    file = null,
+                    pageWidth = w,
+                    tile = Tile(index = 0, top = 0, height = h.coerceAtMost(1600)),
+                    failed = page.failed,
+                ),
+            )
+            return@forEachIndexed
+        }
+        val tiles = Tiles.split(h)
         tiles.forEachIndexed { tileIdx, tile ->
             add(
                 Strip(
                     pageIndex = index,
                     isPageEnd = tileIdx == tiles.lastIndex,
-                    file = page.file,
-                    pageWidth = page.width,
+                    file = file,
+                    pageWidth = w,
                     tile = tile,
+                    failed = false,
                 ),
             )
         }
@@ -1490,12 +1511,58 @@ private fun cumulativeHeights(strips: List<Strip>, widthPx: Int): IntArray {
 }
 
 @Composable
-private fun StripImage(strip: Strip, sample: Int, modifier: Modifier) {
-    val key = "${strip.file.absolutePath}:${strip.tile.top}:$sample"
+private fun StripImage(
+    strip: Strip,
+    sample: Int,
+    onRetry: () -> Unit,
+    modifier: Modifier,
+) {
+    val file = strip.file
+    if (file == null) {
+        Box(
+            modifier = modifier
+                .background(Color(0xFF110F17))
+                .let { if (strip.failed) it.clickable(onClick = onRetry) else it },
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (strip.failed) {
+                    Text(
+                        text = "Page ${strip.pageIndex + 1} failed to load",
+                        fontSize = 13.sp,
+                        color = AsuraTextMuted,
+                    )
+                    Text(
+                        text = "Tap to retry",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AsuraAccent,
+                    )
+                } else {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(26.dp),
+                        strokeWidth = 2.5.dp,
+                        color = AsuraPurple.copy(alpha = 0.75f),
+                    )
+                    Text(
+                        text = "Loading panel ${strip.pageIndex + 1}…",
+                        fontSize = 11.sp,
+                        color = AsuraTextSubtle,
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    val key = "${file.absolutePath}:${strip.tile.top}:$sample"
     val bitmap by produceState(initialValue = TileCache.get(key), key1 = key) {
         if (value == null) {
             val decoded = withContext(Dispatchers.IO) {
-                Tiles.decode(strip.file, strip.tile, sample)
+                Tiles.decode(file, strip.tile, sample)
             }
             if (decoded != null) TileCache.put(key, decoded)
             value = decoded
