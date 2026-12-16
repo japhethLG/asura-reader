@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -80,6 +81,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.asura.reader.data.remote.BrowseFilter
 import app.asura.reader.data.remote.GenreRef
 import app.asura.reader.ui.common.EmptyState
@@ -121,6 +123,7 @@ fun BrowseScreen(
     val filter = viewModel.filter
     val visible = viewModel.items
     val errorMessage = viewModel.error
+    val recentSearches by viewModel.recentSearches.collectAsStateWithLifecycle()
     val showScrollTop by remember { derivedStateOf { gridState.firstVisibleItemIndex >= 6 } }
 
     LaunchedEffect(preset) {
@@ -230,8 +233,58 @@ fun BrowseScreen(
                             unfocusedBorderColor = AsuraOutline,
                         ),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+                        keyboardActions = KeyboardActions(onSearch = {
+                            viewModel.submitSearch()
+                            keyboard?.hide()
+                        }),
                     )
+
+                    if (filter.query.isBlank() && recentSearches.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            recentSearches.forEach { q ->
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(AsuraBg.copy(alpha = 0.72f))
+                                        .border(1.dp, AsuraOutline.copy(alpha = 0.8f), RoundedCornerShape(14.dp))
+                                        .clickable {
+                                            viewModel.onQueryChange(q)
+                                            keyboard?.hide()
+                                        }
+                                        .padding(start = 8.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(Icons.Default.History, contentDescription = null, tint = AsuraTextSubtle, modifier = Modifier.size(13.dp))
+                                    Text(q, fontSize = 11.5.sp, color = AsuraTextMuted, maxLines = 1)
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Remove $q",
+                                        tint = AsuraTextSubtle,
+                                        modifier = Modifier
+                                            .size(13.dp)
+                                            .clickable { viewModel.deleteRecentSearch(q) },
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Clear",
+                                fontSize = 11.sp,
+                                color = AsuraAccent,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { viewModel.clearRecentSearches() }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
 
                     // Inline 2x2 dropdown filter grid matching BrowseFilters on mobile
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

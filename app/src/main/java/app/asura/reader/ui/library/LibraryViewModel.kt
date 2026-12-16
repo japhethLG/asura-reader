@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.asura.reader.data.Graph
 import app.asura.reader.data.local.LibraryItem
+import app.asura.reader.data.local.ReadingStatus
 import app.asura.reader.data.work.ChapterChecker
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -50,6 +51,8 @@ class LibraryViewModel : ViewModel() {
         private set
     var filter by mutableStateOf(Filter.All)
         private set
+    var statusFilter by mutableStateOf<ReadingStatus?>(null)
+        private set
     var refreshing by mutableStateOf(false)
         private set
     var notice by mutableStateOf<String?>(null)
@@ -67,6 +70,10 @@ class LibraryViewModel : ViewModel() {
         filter = value
     }
 
+    fun selectStatusFilter(value: ReadingStatus?) {
+        statusFilter = value
+    }
+
     fun applyFilterAndSort(raw: List<LibraryItem>): List<LibraryItem> {
         val q = query.trim().lowercase()
         val filtered = raw.filter { item ->
@@ -76,6 +83,8 @@ class LibraryViewModel : ViewModel() {
                 Filter.Downloaded -> item.downloadedChapters > 0
             }
             if (!matchesFilter) return@filter false
+            val targetStatus = statusFilter
+            if (targetStatus != null && item.series.readingStatus != targetStatus.key) return@filter false
             if (q.isEmpty()) return@filter true
             item.series.title.lowercase().contains(q)
         }

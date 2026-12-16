@@ -325,6 +325,26 @@ object ChapterChecker {
         }
 
         Graph.appPrefs.update { it.copy(lastChapterCheckAt = System.currentTimeMillis()) }
+
+        // Also check unread Asura DMs & incoming friend requests if signed in and social alerts are on.
+        if (settings.notifySocialAlerts && Graph.accountPrefs.current != null) {
+            runCatching {
+                val unreadDms = api.unreadMessageCount()
+                val incomingReqs = api.friendRequests().count { it.direction == "incoming" }
+                val newDms = unreadDms > settings.lastNotifiedUnreadDms
+                val newReqs = incomingReqs > settings.lastNotifiedFriendReqs
+                if (newDms || newReqs) {
+                    AppNotifications.notifySocialAlert(context, unreadDms, incomingReqs)
+                }
+                Graph.appPrefs.update {
+                    it.copy(
+                        lastNotifiedUnreadDms = unreadDms,
+                        lastNotifiedFriendReqs = incomingReqs,
+                    )
+                }
+            }
+        }
+
         return ChapterCheckReport(
             seriesChecked = checked,
             newChaptersFound = totalNew,

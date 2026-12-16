@@ -148,10 +148,11 @@ class ReaderViewModel(
                     offline = content.offline
 
                     val saved = withContext(Dispatchers.IO) { store.progress(seriesId) }
-                    initialOffset = if (saved != null && saved.first == number) {
-                        saved.second.coerceAtLeast(0)
-                    } else {
-                        0
+                    initialOffset = when {
+                        saved != null && saved.first == number -> saved.second.coerceAtLeast(0)
+                        (localChapter?.scrollOffset ?: 0) > 0 && (localChapter?.readPercent ?: 0) < 95 ->
+                            localChapter?.scrollOffset ?: 0
+                        else -> 0
                     }
 
                     // Populate initial slots immediately using offline/cached files where available,
@@ -259,20 +260,20 @@ class ReaderViewModel(
         pages = mutable
     }
 
-    fun saveProgress(offsetPx: Int) {
-        viewModelScope.launch(Dispatchers.IO) {
-            store.saveProgress(seriesId, number, offsetPx)
+    fun saveProgress(offsetPx: Int, percent: Int = -1) {
+        viewModelScope.launch {
+            repo.saveReadingProgress(seriesId, number, offsetPx, percent)
         }
     }
 
-    /** Best-effort background warm-up of the next chapter when reader passes ~65%. */
+    /** Best-effort background warm-up of the first 5 panels of the next chapter when reader passes ~70%. */
     fun maybePreloadNext() {
-        if (preloadedNext) return
+        if (preloadedNext || !settings.value.preloadNextChapter) return
         val upcoming = next ?: return
         if (upcoming.isPremium || upcoming.downloaded) return
         preloadedNext = true
         viewModelScope.launch {
-            repo.preloadChapter(seriesId, upcoming.number)
+            repo.preloadChapter(seriesId, upcoming.number, maxPages = 5)
         }
     }
 

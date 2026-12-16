@@ -305,6 +305,19 @@ data class DailyTokenStatus(
     val error: String? = null,
 )
 
+/** Notification entry from the Asura Scans website inbox (best-effort remote sync). */
+data class SiteNotification(
+    val id: String,
+    val kind: String, // "reply", "like", "friend", "series", "system"
+    val title: String,
+    val body: String,
+    val seriesSlug: String = "",
+    val chapterNumber: Double? = null,
+    val username: String = "",
+    val isRead: Boolean = false,
+    val createdAt: String? = null,
+)
+
 /**
  * Chapter numbers are doubles on the site (12, 12.5, ...) but must appear in URLs and
  * folder names as "12" rather than "12.0".

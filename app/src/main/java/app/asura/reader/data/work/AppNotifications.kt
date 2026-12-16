@@ -13,21 +13,25 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import app.asura.reader.MainActivity
 import app.asura.reader.R
+import app.asura.reader.data.Graph
 import app.asura.reader.data.remote.chapterKey
 import app.asura.reader.data.remote.chapterLabel
 
 /**
- * Local Android notifications for newly released chapters on followed titles and completed
- * offline downloads. Tapping a notification opens the target series or chapter directly.
+ * Local Android notifications for newly released chapters on followed titles, completed
+ * offline downloads, daily tokens, and social DMs/friend requests. Tapping a notification
+ * opens the target series, chapter, or messages inbox directly.
  */
 object AppNotifications {
 
     const val CHANNEL_NEW_CHAPTERS = "new_chapters"
     const val CHANNEL_DOWNLOADS = "chapter_downloads"
     const val CHANNEL_REWARDS = "daily_rewards"
+    const val CHANNEL_SOCIAL = "social_alerts"
 
     const val EXTRA_SERIES_ID = "asura_open_series_id"
     const val EXTRA_CHAPTER_NUMBER = "asura_open_chapter_number"
+    const val EXTRA_OPEN_ROUTE = "asura_open_route"
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -59,6 +63,15 @@ object AppNotifications {
                 description = "Alerts when your daily free Asura token is automatically claimed"
             },
         )
+        manager.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL_SOCIAL,
+                "Messages & Friends",
+                NotificationManager.IMPORTANCE_DEFAULT,
+            ).apply {
+                description = "Alerts when you receive new Asura direct messages or friend requests"
+            },
+        )
     }
 
     fun hasPermission(context: Context): Boolean {
@@ -87,6 +100,16 @@ object AppNotifications {
                 append("${sorted.size} new chapters (Ch. ${sorted.first().chapterKey()}–${sorted.last().chapterKey()})")
             }
             if (autoDownloading) append(" · Auto-downloading")
+        }
+
+        runCatching {
+            Graph.store.addLocalNotification(
+                kind = "new_chapter",
+                title = seriesTitle,
+                body = body,
+                seriesId = seriesId,
+                chapterNumber = sorted.firstOrNull(),
+            )
         }
 
         val intent = Intent(context, MainActivity::class.java).apply {
@@ -139,6 +162,16 @@ object AppNotifications {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        runCatching {
+            Graph.store.addLocalNotification(
+                kind = "download",
+                title = seriesTitle.ifBlank { "Chapter downloaded" },
+                body = "${chapterNumber.chapterLabel()} is ready to read offline",
+                seriesId = seriesId,
+                chapterNumber = chapterNumber,
+            )
+        }
+
         val notification = NotificationCompat.Builder(context, CHANNEL_DOWNLOADS)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle(seriesTitle.ifBlank { "Chapter downloaded" })
@@ -181,6 +214,46 @@ object AppNotifications {
 
         runCatching {
             NotificationManagerCompat.from(context).notify(30_001, notification)
+        }
+    }
+
+    fun notifySocialAlert(context: Context, unreadDms: Int, friendRequests: Int) {
+        if (unreadDms <= 0 && friendRequests <= 0) return
+        val parts = buildList {
+            if (unreadDms > 0) add("$unreadDms unread message${if (unreadDms == 1) "" else "s"}")
+            if (friendRequests > 0) add("$friendRequests friend request${if (friendRequests == 1) "" else "s"}")
+        }
+        val body = parts.joinToString(" · ")
+        runCatching {
+            Graph.store.addLocalNotification(
+                kind = if (unreadDms > 0) "dm" else "friend_request",
+                title = "Asura Social",
+                body = body,
+            )
+        }
+        if (!hasPermission(context)) return
+        ensureChannels(context)
+
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_ROUTE, "messages")
+        }
+        val pending = PendingIntent.getActivity(
+            context,
+            30_002,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_SOCIAL)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("New Asura Messages & Friends")
+            .setContentText(body)
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(30_002, notification)
         }
     }
 }

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.view.KeyEvent
+import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -41,8 +42,11 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Comment
@@ -56,8 +60,10 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -119,8 +125,11 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.asura.reader.data.Graph
 import app.asura.reader.data.local.ChapterRow
+import app.asura.reader.data.local.ColorFilterMode
 import app.asura.reader.data.local.ReaderSettings
+import app.asura.reader.data.local.ReadingMode
 import app.asura.reader.data.local.ReadingWidth
 import app.asura.reader.data.reader.Tile
 import app.asura.reader.data.reader.TileCache
@@ -178,6 +187,7 @@ fun ReaderScreen(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val appSettings by Graph.appPrefs.settings.collectAsStateWithLifecycle()
     val preparing by viewModel.preparing.collectAsStateWithLifecycle()
 
     var chromeVisible by remember { mutableStateOf(true) }
@@ -188,6 +198,10 @@ fun ReaderScreen(
     var showCommentsSheet by remember { mutableStateOf(false) }
     var showReportDialog by remember { mutableStateOf(false) }
     var reportToast by remember { mutableStateOf<String?>(null) }
+    var autoScrolling by remember(number) { mutableStateOf(false) }
+    var autoScrollPaused by remember(number) { mutableStateOf(false) }
+    var panelMenuTarget by remember { mutableStateOf<Pair<Int, File>?>(null) }
+    var autoNextCancelled by remember(number) { mutableStateOf(false) }
 
     LaunchedEffect(reportToast) {
         if (reportToast != null) {
@@ -202,6 +216,8 @@ fun ReaderScreen(
 
     val pages = viewModel.pages
     val strips = remember(pages) { buildStrips(pages) }
+    val isPagedMode = settings.readingMode != ReadingMode.Vertical
+    val pagerState = rememberPagerState(pageCount = { (pages.size + 1).coerceAtLeast(1) })
 
     val density = LocalDensity.current
     val config = LocalConfiguration.current
@@ -224,17 +240,25 @@ fun ReaderScreen(
         }
     }
 
-    val currentScrollPx by remember(stripStarts) {
+    val maxScrollPx = (totalHeightPx - screenHeightPx).coerceAtLeast(1)
+    val scrollFraction by remember(stripStarts, totalHeightPx, maxScrollPx, isPagedMode, pages.size) {
         derivedStateOf {
-            val idx = listState.firstVisibleItemIndex
-            (stripStarts.getOrElse(idx) { totalHeightPx } + listState.firstVisibleItemScrollOffset)
-                .coerceIn(0, totalHeightPx)
+            if (isPagedMode) {
+                if (pages.isEmpty()) 0f
+                else (pagerState.currentPage.toFloat() / pages.size.coerceAtLeast(1)).coerceIn(0f, 1f)
+            } else {
+                if (stripStarts.isEmpty() || totalHeightPx <= screenHeightPx) {
+                    0f
+                } else {
+                    val idx = listState.firstVisibleItemIndex
+                    val px = (stripStarts.getOrElse(idx) { totalHeightPx } + listState.firstVisibleItemScrollOffset)
+                        .coerceIn(0, totalHeightPx)
+                    (px.toFloat() / maxScrollPx).coerceIn(0f, 1f)
+                }
+            }
         }
     }
-    val maxScrollPx = (totalHeightPx - screenHeightPx).coerceAtLeast(1)
-    val scrollFraction by remember(maxScrollPx) {
-        derivedStateOf { (currentScrollPx.toFloat() / maxScrollPx).coerceIn(0f, 1f) }
-    }
+    val readPercent = (scrollFraction * 100f).toInt().coerceIn(0, 100)
 
     // Keep screen on synced with preference
     val view = LocalView.current
@@ -242,6 +266,55 @@ fun ReaderScreen(
     DisposableEffect(view, settings.keepScreenOn) {
         view.keepScreenOn = settings.keepScreenOn
         onDispose { view.keepScreenOn = false }
+    }
+
+    // Per-reader brightness override (automatically restores system brightness on exit)
+    DisposableEffect(context, settings.brightness) {
+        val window = context.findActivity()?.window
+        if (window != null) {
+            val attrs = window.attributes
+            attrs.screenBrightness = if (settings.brightness < 0f) {
+                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            } else {
+                settings.brightness.coerceIn(0.05f, 1.0f)
+            }
+            window.attributes = attrs
+        }
+        onDispose {
+            val w = context.findActivity()?.window
+            if (w != null) {
+                val attrs = w.attributes
+                attrs.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                w.attributes = attrs
+            }
+        }
+    }
+
+    // Smooth hands-free Auto-Scroll loop
+    LaunchedEffect(autoScrolling, autoScrollPaused, settings.autoScrollSpeed, isPagedMode) {
+        if (!autoScrolling || autoScrollPaused) return@LaunchedEffect
+        chromeVisible = false
+        if (isPagedMode) {
+            val stepDelayMs = (4_200L / settings.autoScrollSpeed.coerceAtLeast(0.4f)).toLong().coerceIn(1_200L, 10_000L)
+            while (autoScrolling && !autoScrollPaused) {
+                delay(stepDelayMs)
+                if (pagerState.currentPage < pages.size) {
+                    pagerState.animateScrollToPage(pagerState.currentPage + 1)
+                } else {
+                    autoScrolling = false
+                }
+            }
+        } else {
+            while (autoScrolling && !autoScrollPaused) {
+                val pxPerTick = 3.2f * settings.autoScrollSpeed
+                val consumed = listState.scrollBy(pxPerTick)
+                if (kotlin.math.abs(consumed) < 0.2f && !listState.canScrollForward) {
+                    autoScrolling = false
+                    break
+                }
+                delay(16L)
+            }
+        }
     }
 
     // True fullscreen immersive mode: hide system bars whenever chrome is hidden
@@ -318,32 +391,44 @@ fun ReaderScreen(
         }
     }
 
-    // Persist scroll position + preload next chapter past 65%
-    LaunchedEffect(strips, stripStarts, restored) {
+    // Persist scroll position + chapter read percentage + preload next chapter past 70%
+    LaunchedEffect(strips, stripStarts, restored, isPagedMode) {
         if (!restored) return@LaunchedEffect
-        snapshotFlow {
-            val index = listState.firstVisibleItemIndex
-            stripStarts.getOrElse(index) { totalHeightPx } + listState.firstVisibleItemScrollOffset
-        }
-            .distinctUntilChanged { a, b -> (a / 128) == (b / 128) }
-            .collect { px ->
-                viewModel.saveProgress((px / 128) * 128)
-                if (px.toFloat() / maxScrollPx >= 0.65f) {
-                    viewModel.maybePreloadNext()
+        if (isPagedMode) {
+            snapshotFlow { pagerState.currentPage }
+                .distinctUntilChanged()
+                .collect { pageIdx ->
+                    val pct = if (pages.isEmpty()) 0 else ((pageIdx + 1) * 100 / pages.size).coerceIn(0, 100)
+                    val approxPx = stripStarts.getOrElse(
+                        strips.indexOfFirst { it.pageIndex == pageIdx }.coerceAtLeast(0),
+                    ) { 0 }
+                    viewModel.saveProgress(approxPx, pct)
+                    if (pct >= 70) viewModel.maybePreloadNext()
                 }
+        } else {
+            snapshotFlow {
+                val index = listState.firstVisibleItemIndex
+                stripStarts.getOrElse(index) { totalHeightPx } + listState.firstVisibleItemScrollOffset
             }
+                .distinctUntilChanged { a, b -> (a / 128) == (b / 128) }
+                .collect { px ->
+                    val pct = ((px.toFloat() / maxScrollPx) * 100f).toInt().coerceIn(0, 100)
+                    viewModel.saveProgress((px / 128) * 128, pct)
+                    if (pct >= 70) {
+                        viewModel.maybePreloadNext()
+                    }
+                }
+        }
     }
 
-    // Immediately auto-hide reader overlay on any user scroll in the manga panel
+    // Immediately auto-hide reader overlay (and pause auto-scroll) on any user scroll in the manga panel
     // (ignores programmatic scrolls such as the bottom progress scrubber or restore).
     val autoHideOnScroll = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput &&
-                    chromeVisible &&
-                    kotlin.math.abs(available.y) > 4f
-                ) {
-                    chromeVisible = false
+                if (source == NestedScrollSource.UserInput && kotlin.math.abs(available.y) > 4f) {
+                    if (chromeVisible) chromeVisible = false
+                    if (autoScrolling && !autoScrollPaused) autoScrollPaused = true
                 }
                 return Offset.Zero
             }
@@ -351,6 +436,12 @@ fun ReaderScreen(
     }
 
     fun scrollToPixel(px: Int) {
+        if (isPagedMode) {
+            if (pages.isEmpty()) return
+            val targetPage = ((px.toFloat() / maxScrollPx) * pages.size).toInt().coerceIn(0, pages.lastIndex)
+            scope.launch { pagerState.scrollToPage(targetPage) }
+            return
+        }
         if (strips.isEmpty() || stripStarts.size != strips.size) return
         val clamped = px.coerceIn(0, totalHeightPx)
         val target = stripStarts.indexOfLast { it <= clamped }.coerceAtLeast(0)
@@ -384,110 +475,35 @@ fun ReaderScreen(
                 val widthFraction = settings.width.fraction
                 val pageGap = settings.pageGapDp.dp
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInput(settings.tapZones, screenHeightPx, screenWidthPx) {
-                            detectTapGestures(
-                                onDoubleTap = { tapOffset ->
-                                    if (zoomScale > 1.05f) {
-                                        zoomScale = 1f
-                                        zoomOffsetX = 0f
-                                    } else {
-                                        zoomScale = 2.2f
-                                        val maxPan = screenWidthPx * (zoomScale - 1f) / 2f
-                                        val desired = (screenWidthPx / 2f - tapOffset.x) * (zoomScale - 1f)
-                                        zoomOffsetX = desired.coerceIn(-maxPan, maxPan)
-                                    }
-                                },
-                                onTap = { tapOffset ->
-                                    if (settings.tapZones) {
-                                        val yRatio = tapOffset.y / size.height.coerceAtLeast(1)
-                                        when {
-                                            yRatio < 0.25f -> scope.launch {
-                                                chromeVisible = false
-                                                listState.scrollBy(-screenHeightPx * 0.78f)
-                                            }
-                                            yRatio > 0.75f -> scope.launch {
-                                                chromeVisible = false
-                                                listState.scrollBy(screenHeightPx * 0.78f)
-                                            }
-                                            else -> chromeVisible = !chromeVisible
-                                        }
-                                    } else {
-                                        chromeVisible = !chromeVisible
-                                    }
-                                },
-                            )
-                        }
-                        .pointerInput(screenWidthPx) {
-                            awaitEachGesture {
-                                awaitFirstDown(requireUnconsumed = false)
-                                do {
-                                    val event = awaitPointerEvent()
-                                    val pointerCount = event.changes.count { it.pressed }
-                                    if (pointerCount >= 2) {
-                                        val zoom = event.calculateZoom()
-                                        val pan = event.calculatePan()
-                                        val newScale = (zoomScale * zoom).coerceIn(1f, 3f)
-                                        zoomScale = newScale
-                                        val maxPan = screenWidthPx * (newScale - 1f) / 2f
-                                        zoomOffsetX = if (newScale <= 1.01f) {
-                                            0f
-                                        } else {
-                                            (zoomOffsetX + pan.x).coerceIn(-maxPan, maxPan)
-                                        }
-                                        event.changes.forEach { it.consume() }
-                                    } else if (pointerCount == 1 && zoomScale > 1.02f) {
-                                        val pan = event.calculatePan()
-                                        if (kotlin.math.abs(pan.x) > kotlin.math.abs(pan.y)) {
-                                            val maxPan = screenWidthPx * (zoomScale - 1f) / 2f
-                                            zoomOffsetX = (zoomOffsetX + pan.x).coerceIn(-maxPan, maxPan)
-                                        }
-                                    }
-                                } while (event.changes.any { it.pressed })
+                if (isPagedMode) {
+                    PagedReaderContent(
+                        pages = pages,
+                        pagerState = pagerState,
+                        reverseLayout = settings.readingMode == ReadingMode.PagedRtl,
+                        cropMargins = settings.cropMargins,
+                        zoomScale = zoomScale,
+                        zoomOffsetX = zoomOffsetX,
+                        onToggleChrome = { chromeVisible = !chromeVisible },
+                        onStepPage = { delta ->
+                            scope.launch {
+                                chromeVisible = false
+                                val target = (pagerState.currentPage + delta).coerceIn(0, pages.size)
+                                pagerState.animateScrollToPage(target)
                             }
                         },
-                ) {
-                    LazyColumn(
-                        state = listState,
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .nestedScroll(autoHideOnScroll)
-                            .graphicsLayer {
-                                scaleX = zoomScale
-                                scaleY = zoomScale
-                                translationX = zoomOffsetX
-                            },
-                    ) {
-                        itemsIndexed(
-                            items = strips,
-                            key = { _, s -> "${s.pageIndex}-${s.tile.top}-${s.file != null}" },
-                        ) { _, strip ->
-                            val sample = remember(strip.pageWidth, contentWidthPx) {
-                                Tiles.sampleFor(strip.pageWidth, contentWidthPx)
-                            }
-                            val aspect = if (strip.pageWidth > 0 && strip.tile.height > 0) {
-                                strip.pageWidth.toFloat() / strip.tile.height
+                        onDoubleTapZoom = { tapX ->
+                            if (zoomScale > 1.05f) {
+                                zoomScale = 1f
+                                zoomOffsetX = 0f
                             } else {
-                                0.65f
+                                zoomScale = 2.2f
+                                val maxPan = screenWidthPx * (zoomScale - 1f) / 2f
+                                zoomOffsetX = ((screenWidthPx / 2f - tapX) * (zoomScale - 1f)).coerceIn(-maxPan, maxPan)
                             }
-                            StripImage(
-                                strip = strip,
-                                sample = sample,
-                                onRetry = { viewModel.retryPage(strip.pageIndex) },
-                                modifier = Modifier
-                                    .fillMaxWidth(widthFraction)
-                                    .aspectRatio(aspect),
-                            )
-                            if (strip.isPageEnd && settings.pageGapDp > 0) {
-                                Spacer(Modifier.height(pageGap))
-                            }
-                        }
-
-                        // Website-style End-of-Chapter Card
-                        item(key = "end") {
+                        },
+                        onLongPressPage = { idx, file -> panelMenuTarget = idx to file },
+                        onRetryPage = { viewModel.retryPage(it) },
+                        endOfChapterSlot = {
                             EndOfChapterFooter(
                                 seriesTitle = viewModel.seriesTitle,
                                 currentNumber = number,
@@ -495,17 +511,152 @@ fun ReaderScreen(
                                 next = viewModel.next,
                                 recommended = viewModel.recommended,
                                 hasComments = viewModel.chapterId > 0L,
+                                autoAdvanceEnabled = settings.autoNextChapter && !autoNextCancelled,
+                                onCancelAutoAdvance = { autoNextCancelled = true },
                                 onPrev = { viewModel.previous?.let { onNavigate(it.number) } },
                                 onNext = { viewModel.next?.let { if (!it.isPremium) onNavigate(it.number) } },
                                 onSeries = onBack,
                                 onOpenComments = { showCommentsSheet = true },
                                 onOpenRecommended = onOpenSeries,
                             )
+                        },
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(settings.tapZones, screenHeightPx, screenWidthPx) {
+                                detectTapGestures(
+                                    onDoubleTap = { tapOffset ->
+                                        if (zoomScale > 1.05f) {
+                                            zoomScale = 1f
+                                            zoomOffsetX = 0f
+                                        } else {
+                                            zoomScale = 2.2f
+                                            val maxPan = screenWidthPx * (zoomScale - 1f) / 2f
+                                            val desired = (screenWidthPx / 2f - tapOffset.x) * (zoomScale - 1f)
+                                            zoomOffsetX = desired.coerceIn(-maxPan, maxPan)
+                                        }
+                                    },
+                                    onLongPress = {
+                                        val visIdx = listState.firstVisibleItemIndex.coerceIn(0, strips.lastIndex.coerceAtLeast(0))
+                                        val strip = strips.getOrNull(visIdx)
+                                        val file = strip?.file
+                                        if (strip != null && file != null) {
+                                            panelMenuTarget = strip.pageIndex to file
+                                        }
+                                    },
+                                    onTap = { tapOffset ->
+                                        if (settings.tapZones) {
+                                            val yRatio = tapOffset.y / size.height.coerceAtLeast(1)
+                                            when {
+                                                yRatio < 0.25f -> scope.launch {
+                                                    chromeVisible = false
+                                                    listState.scrollBy(-screenHeightPx * 0.78f)
+                                                }
+                                                yRatio > 0.75f -> scope.launch {
+                                                    chromeVisible = false
+                                                    listState.scrollBy(screenHeightPx * 0.78f)
+                                                }
+                                                else -> chromeVisible = !chromeVisible
+                                            }
+                                        } else {
+                                            chromeVisible = !chromeVisible
+                                        }
+                                    },
+                                )
+                            }
+                            .pointerInput(screenWidthPx) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false)
+                                    do {
+                                        val event = awaitPointerEvent()
+                                        val pointerCount = event.changes.count { it.pressed }
+                                        if (pointerCount >= 2) {
+                                            val zoom = event.calculateZoom()
+                                            val pan = event.calculatePan()
+                                            val newScale = (zoomScale * zoom).coerceIn(1f, 3f)
+                                            zoomScale = newScale
+                                            val maxPan = screenWidthPx * (newScale - 1f) / 2f
+                                            zoomOffsetX = if (newScale <= 1.01f) {
+                                                0f
+                                            } else {
+                                                (zoomOffsetX + pan.x).coerceIn(-maxPan, maxPan)
+                                            }
+                                            event.changes.forEach { it.consume() }
+                                        } else if (pointerCount == 1 && zoomScale > 1.02f) {
+                                            val pan = event.calculatePan()
+                                            if (kotlin.math.abs(pan.x) > kotlin.math.abs(pan.y)) {
+                                                val maxPan = screenWidthPx * (zoomScale - 1f) / 2f
+                                                zoomOffsetX = (zoomOffsetX + pan.x).coerceIn(-maxPan, maxPan)
+                                            }
+                                        }
+                                    } while (event.changes.any { it.pressed })
+                                }
+                            },
+                    ) {
+                        val cropScale = if (settings.cropMargins) 1.05f else 1f
+                        LazyColumn(
+                            state = listState,
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .nestedScroll(autoHideOnScroll)
+                                .graphicsLayer {
+                                    scaleX = zoomScale * cropScale
+                                    scaleY = zoomScale
+                                    translationX = zoomOffsetX
+                                },
+                        ) {
+                            itemsIndexed(
+                                items = strips,
+                                key = { _, s -> "${s.pageIndex}-${s.tile.top}-${s.file != null}" },
+                            ) { _, strip ->
+                                val sample = remember(strip.pageWidth, contentWidthPx) {
+                                    Tiles.sampleFor(strip.pageWidth, contentWidthPx)
+                                }
+                                val aspect = if (strip.pageWidth > 0 && strip.tile.height > 0) {
+                                    strip.pageWidth.toFloat() / strip.tile.height
+                                } else {
+                                    0.65f
+                                }
+                                StripImage(
+                                    strip = strip,
+                                    sample = sample,
+                                    onRetry = { viewModel.retryPage(strip.pageIndex) },
+                                    modifier = Modifier
+                                        .fillMaxWidth(widthFraction)
+                                        .aspectRatio(aspect),
+                                )
+                                if (strip.isPageEnd && settings.pageGapDp > 0) {
+                                    Spacer(Modifier.height(pageGap))
+                                }
+                            }
+
+                            // Website-style End-of-Chapter Card
+                            item(key = "end") {
+                                EndOfChapterFooter(
+                                    seriesTitle = viewModel.seriesTitle,
+                                    currentNumber = number,
+                                    previous = viewModel.previous,
+                                    next = viewModel.next,
+                                    recommended = viewModel.recommended,
+                                    hasComments = viewModel.chapterId > 0L,
+                                    autoAdvanceEnabled = settings.autoNextChapter && !autoNextCancelled,
+                                    onCancelAutoAdvance = { autoNextCancelled = true },
+                                    onPrev = { viewModel.previous?.let { onNavigate(it.number) } },
+                                    onNext = { viewModel.next?.let { if (!it.isPremium) onNavigate(it.number) } },
+                                    onSeries = onBack,
+                                    onOpenComments = { showCommentsSheet = true },
+                                    onOpenRecommended = onOpenSeries,
+                                )
+                            }
                         }
                     }
                 }
 
-                // Night dimmer scrim overlay (strictly non-interactive)
+                // Warm/Sepia/Night color filter overlay + Night dimmer scrim (strictly non-interactive)
+                ReaderColorFilterOverlay(settings.colorFilter)
                 if (settings.dimmer > 0.01f) {
                     Box(
                         modifier = Modifier
@@ -514,7 +665,7 @@ fun ReaderScreen(
                     )
                 }
 
-                // Subtle persistent thin reading progress bar when chrome is hidden
+                // Subtle persistent thin reading progress bar + chapter read % pill when chrome is hidden
                 if (settings.showProgressBar && !chromeVisible) {
                     LinearProgressIndicator(
                         progress = { scrollFraction },
@@ -524,6 +675,48 @@ fun ReaderScreen(
                             .align(Alignment.BottomCenter),
                         color = AsuraPurple,
                         trackColor = Color.White.copy(alpha = 0.12f),
+                    )
+                }
+                if (settings.showPercentBadge && !chromeVisible && !autoScrolling) {
+                    val hudLabel = if (isPagedMode && pages.isNotEmpty()) {
+                        "${(pagerState.currentPage + 1).coerceAtMost(pages.size)}/${pages.size} · $readPercent%"
+                    } else {
+                        "Ch. ${number.chapterKey()} · $readPercent%"
+                    }
+                    Text(
+                        text = hudLabel,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White.copy(alpha = 0.86f),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .navigationBarsPadding()
+                            .padding(end = 10.dp, bottom = 10.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.Black.copy(alpha = 0.56f))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+
+                // Floating Auto-Scroll controls pill
+                AnimatedVisibility(
+                    visible = autoScrolling && !chromeVisible,
+                    enter = fadeIn() + slideInVertically { it },
+                    exit = fadeOut() + slideOutVertically { it },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = 16.dp),
+                ) {
+                    AutoScrollControlsBar(
+                        paused = autoScrollPaused,
+                        speed = settings.autoScrollSpeed,
+                        onTogglePause = { autoScrollPaused = !autoScrollPaused },
+                        onChangeSpeed = { sp -> viewModel.updateSettings { it.copy(autoScrollSpeed = sp) } },
+                        onStop = {
+                            autoScrolling = false
+                            autoScrollPaused = false
+                        },
                     )
                 }
 
@@ -659,6 +852,14 @@ fun ReaderScreen(
                                                         .padding(horizontal = 5.dp, vertical = 1.dp),
                                                 )
                                             }
+                                            if (appSettings.incognitoMode) {
+                                                Icon(
+                                                    imageVector = Icons.Default.VisibilityOff,
+                                                    contentDescription = "Incognito active",
+                                                    tint = AsuraHiatus,
+                                                    modifier = Modifier.size(14.dp),
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -791,13 +992,33 @@ fun ReaderScreen(
                                 .navigationBarsPadding(),
                         ) {
                             HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
-                            // Compact interactive scrub bar
+                            // Compact interactive scrub bar + Auto-Scroll quick button
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 12.dp, end = 12.dp, top = 4.dp),
+                                    .padding(start = 10.dp, end = 12.dp, top = 4.dp),
                             ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(if (autoScrolling) AsuraPurple else overlayButtonBg)
+                                        .clickable {
+                                            autoScrolling = !autoScrolling
+                                            autoScrollPaused = false
+                                            if (autoScrolling) chromeVisible = false
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayArrow,
+                                        contentDescription = "Toggle auto-scroll",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
                                 Slider(
                                     value = scrollFraction,
                                     onValueChange = { frac ->
@@ -812,10 +1033,10 @@ fun ReaderScreen(
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    text = "${(scrollFraction * 100).toInt()}%",
+                                    text = "$readPercent% read",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = AsuraTextSubtle,
-                                    modifier = Modifier.width(34.dp),
+                                    color = AsuraAccent,
+                                    fontWeight = FontWeight.SemiBold,
                                     textAlign = TextAlign.End,
                                 )
                             }
@@ -940,8 +1161,35 @@ fun ReaderScreen(
     if (showSettingsSheet) {
         ReaderSettingsSheet(
             settings = settings,
+            autoScrolling = autoScrolling,
+            onToggleAutoScroll = {
+                autoScrolling = !autoScrolling
+                autoScrollPaused = false
+                if (autoScrolling) {
+                    showSettingsSheet = false
+                    chromeVisible = false
+                }
+            },
             onUpdate = viewModel::updateSettings,
             onDismiss = { showSettingsSheet = false },
+        )
+    }
+
+    panelMenuTarget?.let { (pageIdx, file) ->
+        PanelActionSheet(
+            pageIndex = pageIdx,
+            onSave = {
+                scope.launch {
+                    val res = savePanelToGallery(context, file, viewModel.seriesTitle, number, pageIdx)
+                    reportToast = res.getOrElse { it.message ?: "Could not save panel." }
+                }
+            },
+            onShare = {
+                sharePanelFile(context, file, viewModel.seriesTitle, number, pageIdx)
+                    .onFailure { reportToast = it.message ?: "Could not share panel." }
+            },
+            onReload = { viewModel.retryPage(pageIdx) },
+            onDismiss = { panelMenuTarget = null },
         )
     }
 
@@ -1054,12 +1302,28 @@ private fun EndOfChapterFooter(
     next: ChapterRow?,
     recommended: List<SeriesSummary>,
     hasComments: Boolean,
+    autoAdvanceEnabled: Boolean = false,
+    onCancelAutoAdvance: () -> Unit = {},
     onPrev: () -> Unit,
     onNext: () -> Unit,
     onSeries: () -> Unit,
     onOpenComments: () -> Unit,
     onOpenRecommended: (String) -> Unit,
 ) {
+    var countdownSecs by remember(currentNumber, autoAdvanceEnabled) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(currentNumber, autoAdvanceEnabled, next?.number) {
+        if (!autoAdvanceEnabled || next == null || next.isPremium) {
+            countdownSecs = null
+            return@LaunchedEffect
+        }
+        for (sec in 3 downTo 1) {
+            countdownSecs = sec
+            delay(1_000)
+        }
+        countdownSecs = null
+        onNext()
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1093,13 +1357,23 @@ private fun EndOfChapterFooter(
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = AsuraPurple),
                 ) {
+                    val label = if (countdownSecs != null) {
+                        "Auto-advancing to ${next.number.chapterLabel()} (${countdownSecs}s)…"
+                    } else {
+                        "Next: ${next.number.chapterLabel()}"
+                    }
                     Text(
-                        text = "Next: ${next.number.chapterLabel()}",
+                        text = label,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
+                        fontSize = 14.5.sp,
                     )
                     Spacer(Modifier.width(6.dp))
                     Icon(Icons.AutoMirrored.Filled.NavigateNext, contentDescription = null)
+                }
+                if (countdownSecs != null) {
+                    TextButton(onClick = onCancelAutoAdvance) {
+                        Text("Cancel auto-advance", fontSize = 12.sp, color = AsuraTextSubtle)
+                    }
                 }
             }
 
@@ -1323,6 +1597,18 @@ private fun ChapterPickerSheet(
                                 )
                             }
                         }
+                        if (chapter.readPercent in 1..99) {
+                            Text(
+                                text = "${chapter.readPercent}%",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AsuraAccent,
+                                modifier = Modifier
+                                    .padding(end = 8.dp)
+                                    .background(AsuraPurple.copy(alpha = 0.2f), RoundedCornerShape(5.dp))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
                         if (chapter.isPremium) {
                             Icon(
                                 Icons.Default.Lock,
@@ -1350,6 +1636,8 @@ private fun ChapterPickerSheet(
 @Composable
 private fun ReaderSettingsSheet(
     settings: ReaderSettings,
+    autoScrolling: Boolean,
+    onToggleAutoScroll: () -> Unit,
     onUpdate: ((ReaderSettings) -> ReaderSettings) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1362,8 +1650,9 @@ private fun ReaderSettingsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 18.dp)
-                .padding(bottom = 26.dp),
+                .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
@@ -1374,20 +1663,71 @@ private fun ReaderSettingsSheet(
             )
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Reading Width", style = MaterialTheme.typography.labelMedium, color = AsuraTextMuted)
+                Text("Reading Mode", style = MaterialTheme.typography.labelMedium, color = AsuraTextMuted)
                 AsuraSegmentedTabs(
-                    options = ReadingWidth.entries.map { it to it.label },
-                    selected = settings.width,
-                    onSelect = { w -> onUpdate { it.copy(width = w) } },
+                    options = ReadingMode.entries.map { it to it.label },
+                    selected = settings.readingMode,
+                    onSelect = { m -> onUpdate { it.copy(readingMode = m) } },
                 )
             }
 
+            if (settings.readingMode == ReadingMode.Vertical) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Reading Width", style = MaterialTheme.typography.labelMedium, color = AsuraTextMuted)
+                    AsuraSegmentedTabs(
+                        options = ReadingWidth.entries.map { it to it.label },
+                        selected = settings.width,
+                        onSelect = { w -> onUpdate { it.copy(width = w) } },
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Page Spacing", style = MaterialTheme.typography.labelMedium, color = AsuraTextMuted)
+                    AsuraSegmentedTabs(
+                        options = listOf(0 to "Seamless", 4 to "Small", 8 to "Wide"),
+                        selected = settings.pageGapDp,
+                        onSelect = { gap -> onUpdate { it.copy(pageGapDp = gap) } },
+                    )
+                }
+            }
+
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Page Spacing", style = MaterialTheme.typography.labelMedium, color = AsuraTextMuted)
+                Text("Color Filter", style = MaterialTheme.typography.labelMedium, color = AsuraTextMuted)
                 AsuraSegmentedTabs(
-                    options = listOf(0 to "Seamless", 4 to "Small", 8 to "Wide"),
-                    selected = settings.pageGapDp,
-                    onSelect = { gap -> onUpdate { it.copy(pageGapDp = gap) } },
+                    options = ColorFilterMode.entries.map { it to it.label },
+                    selected = settings.colorFilter,
+                    onSelect = { f -> onUpdate { it.copy(colorFilter = f) } },
+                )
+            }
+
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Reader Brightness", style = MaterialTheme.typography.labelMedium, color = AsuraTextMuted)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = if (settings.brightness < 0f) "System" else "${(settings.brightness * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AsuraAccent,
+                        )
+                        if (settings.brightness >= 0f) {
+                            Text(
+                                text = "Reset",
+                                fontSize = 11.sp,
+                                color = AsuraTextSubtle,
+                                modifier = Modifier.clickable { onUpdate { it.copy(brightness = -1f) } },
+                            )
+                        }
+                    }
+                }
+                Slider(
+                    value = if (settings.brightness < 0f) 0.5f else settings.brightness,
+                    onValueChange = { b -> onUpdate { it.copy(brightness = b) } },
+                    valueRange = 0.05f..1f,
+                    colors = SliderDefaults.colors(thumbColor = AsuraPurple, activeTrackColor = AsuraPurple),
                 )
             }
 
@@ -1407,8 +1747,69 @@ private fun ReaderSettingsSheet(
                 )
             }
 
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Auto-Scroll Speed", style = MaterialTheme.typography.labelMedium, color = AsuraTextMuted)
+                    Text(
+                        text = String.format(java.util.Locale.US, "%.2gx", settings.autoScrollSpeed),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AsuraAccent,
+                    )
+                }
+                Slider(
+                    value = settings.autoScrollSpeed,
+                    onValueChange = { s -> onUpdate { it.copy(autoScrollSpeed = s) } },
+                    valueRange = 0.4f..3.0f,
+                    colors = SliderDefaults.colors(thumbColor = AsuraPurple, activeTrackColor = AsuraPurple),
+                )
+                Button(
+                    onClick = onToggleAutoScroll,
+                    modifier = Modifier.fillMaxWidth().height(38.dp),
+                    shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (autoScrolling) AsuraSurfaceHigh else AsuraPurple,
+                    ),
+                ) {
+                    Text(if (autoScrolling) "Stop Auto-Scroll" else "Start Auto-Scroll", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
             HorizontalDivider(color = AsuraOutline)
 
+            SettingSwitchRow(
+                title = "Auto-advance next chapter",
+                subtitle = "Automatically open next chapter after 3s at chapter end",
+                checked = settings.autoNextChapter,
+                onCheckedChange = { v -> onUpdate { it.copy(autoNextChapter = v) } },
+            )
+            SettingSwitchRow(
+                title = "Preload next chapter panels",
+                subtitle = "Warm first 5 panels of next chapter past 70%",
+                checked = settings.preloadNextChapter,
+                onCheckedChange = { v -> onUpdate { it.copy(preloadNextChapter = v) } },
+            )
+            SettingSwitchRow(
+                title = "Crop side margins",
+                subtitle = "Slightly trim thin white side borders on panels",
+                checked = settings.cropMargins,
+                onCheckedChange = { v -> onUpdate { it.copy(cropMargins = v) } },
+            )
+            SettingSwitchRow(
+                title = "Show chapter % badge",
+                subtitle = "Subtle corner pill displaying read percentage",
+                checked = settings.showPercentBadge,
+                onCheckedChange = { v -> onUpdate { it.copy(showPercentBadge = v) } },
+            )
+            SettingSwitchRow(
+                title = "Show reading progress bar",
+                subtitle = "Thin bar along the bottom edge while reading",
+                checked = settings.showProgressBar,
+                onCheckedChange = { v -> onUpdate { it.copy(showProgressBar = v) } },
+            )
             SettingSwitchRow(
                 title = "Volume-key scrolling",
                 subtitle = "Use volume buttons to scroll up or down",
@@ -1420,12 +1821,6 @@ private fun ReaderSettingsSheet(
                 subtitle = "Tap top/bottom edge to scroll, center for controls",
                 checked = settings.tapZones,
                 onCheckedChange = { v -> onUpdate { it.copy(tapZones = v) } },
-            )
-            SettingSwitchRow(
-                title = "Show reading progress bar",
-                subtitle = "Thin bar along the bottom edge while reading",
-                checked = settings.showProgressBar,
-                onCheckedChange = { v -> onUpdate { it.copy(showProgressBar = v) } },
             )
             SettingSwitchRow(
                 title = "Keep screen awake",

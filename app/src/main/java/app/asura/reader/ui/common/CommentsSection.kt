@@ -8,6 +8,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -465,12 +467,25 @@ fun CommentsBottomSheet(
 
             Spacer(Modifier.height(10.dp))
 
+            val mentionUsers = remember(controller.items, controller.expandedReplies) {
+                buildSet {
+                    controller.items.forEach { c ->
+                        if (c.user.username.isNotBlank()) add(c.user.username)
+                        c.replies.forEach { r -> if (r.user.username.isNotBlank()) add(r.user.username) }
+                    }
+                    controller.expandedReplies.values.forEach { list ->
+                        list.forEach { r -> if (r.user.username.isNotBlank()) add(r.user.username) }
+                    }
+                }.toList()
+            }
+
             CommentComposerBar(
                 signedIn = session != null,
                 text = composerText,
                 onTextChange = { composerText = it },
                 posting = controller.posting,
                 placeholder = "Add a comment…",
+                mentionCandidates = mentionUsers,
                 onSubmit = { gifUrl, imageUrl ->
                     scope.launch {
                         if (controller.post(composerText, parentId = null, gifUrl = gifUrl, imageUrl = imageUrl)) {
@@ -555,6 +570,7 @@ fun CommentComposerBar(
     onTextChange: (String) -> Unit,
     posting: Boolean,
     placeholder: String,
+    mentionCandidates: List<String> = emptyList(),
     onSubmit: (gifUrl: String?, imageUrl: String?) -> Unit,
     onSignIn: () -> Unit,
 ) {
@@ -656,6 +672,7 @@ fun CommentComposerBar(
             showSpoilerButton = true,
             containerColor = AsuraBg,
             minLines = 2,
+            mentionCandidates = mentionCandidates,
         ),
         callbacks = ComposerCardCallbacks(
             onTextChange = onTextChange,
@@ -714,6 +731,7 @@ private data class ComposerCardState(
     val containerColor: Color,
     val minLines: Int,
     val replyTargetUsername: String? = null,
+    val mentionCandidates: List<String> = emptyList(),
 )
 
 private data class ComposerCardCallbacks(
@@ -737,8 +755,23 @@ private fun UnifiedCommentComposerCard(
     callbacks: ComposerCardCallbacks,
 ) {
     var focused by remember { mutableStateOf(false) }
+    var previewMode by remember { mutableStateOf(false) }
     val borderColor = if (focused) AsuraPurple else AsuraOutline
     val shape = RoundedCornerShape(12.dp)
+
+    val activeMention = remember(state.text, state.mentionCandidates) {
+        if (state.mentionCandidates.isEmpty()) return@remember emptyList()
+        val match = Regex("(?:^|\\s)@([A-Za-z0-9_.-]{0,20})$").find(state.text) ?: return@remember emptyList()
+        val partial = match.groupValues[1].lowercase()
+        state.mentionCandidates
+            .filter { partial.isEmpty() || it.lowercase().contains(partial) }
+            .take(6)
+    }
+
+    fun appendToken(token: String) {
+        val sep = if (state.text.isNotEmpty() && !state.text.endsWith(" ") && !state.text.endsWith("\n")) " " else ""
+        callbacks.onTextChange("${state.text}$sep$token")
+    }
 
     Column(
         modifier = Modifier
@@ -785,35 +818,100 @@ private fun UnifiedCommentComposerCard(
             HorizontalDivider(color = AsuraOutline.copy(alpha = 0.55f), thickness = 1.dp)
         }
 
+        if (state.showSpoilerButton) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                FormatQuickChip(label = "B", bold = true) { appendToken("**bold**") }
+                FormatQuickChip(label = "I", italic = true) { appendToken("*italic*") }
+                FormatQuickChip(label = "S", strike = true) { appendToken("~~strike~~") }
+                FormatQuickChip(label = "||Spoiler||") { appendToken("||spoiler||") }
+                Spacer(Modifier.weight(1f))
+                if (state.text.isNotBlank()) {
+                    Text(
+                        text = if (previewMode) "Edit" else "Preview",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (previewMode) Color.White else AsuraAccent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (previewMode) AsuraPurple else AsuraPurple.copy(alpha = 0.16f))
+                            .clickable { previewMode = !previewMode }
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+            }
+            HorizontalDivider(color = AsuraOutline.copy(alpha = 0.35f), thickness = 1.dp)
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = if (state.minLines >= 2) 56.dp else 42.dp)
                 .padding(horizontal = 14.dp, vertical = 11.dp),
         ) {
-            if (state.text.isEmpty()) {
-                Text(
-                    text = state.placeholder,
-                    fontSize = 13.5.sp,
-                    lineHeight = 19.sp,
-                    color = AsuraTextSubtle,
+            if (previewMode && state.text.isNotBlank()) {
+                FormattedCommentText(content = state.text)
+            } else {
+                if (state.text.isEmpty()) {
+                    Text(
+                        text = state.placeholder,
+                        fontSize = 13.5.sp,
+                        lineHeight = 19.sp,
+                        color = AsuraTextSubtle,
+                    )
+                }
+                BasicTextField(
+                    value = state.text,
+                    onValueChange = callbacks.onTextChange,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { focused = it.isFocused },
+                    textStyle = TextStyle(
+                        color = Color.White,
+                        fontSize = 13.5.sp,
+                        lineHeight = 19.sp,
+                    ),
+                    cursorBrush = SolidColor(AsuraPurple),
+                    minLines = state.minLines,
+                    maxLines = 5,
                 )
             }
-            BasicTextField(
-                value = state.text,
-                onValueChange = callbacks.onTextChange,
+        }
+
+        if (activeMention.isNotEmpty() && !previewMode) {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .onFocusChanged { focused = it.isFocused },
-                textStyle = TextStyle(
-                    color = Color.White,
-                    fontSize = 13.5.sp,
-                    lineHeight = 19.sp,
-                ),
-                cursorBrush = SolidColor(AsuraPurple),
-                minLines = state.minLines,
-                maxLines = 5,
-            )
+                    .horizontalScroll(rememberScrollState())
+                    .padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                activeMention.forEach { uname ->
+                    Text(
+                        text = "@$uname",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AsuraAccent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(AsuraPurple.copy(alpha = 0.18f))
+                            .border(1.dp, AsuraPurple.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                            .clickable {
+                                val updated = state.text.replace(
+                                    Regex("(^|\\s)@[A-Za-z0-9_.-]{0,20}$"),
+                                    "$1@$uname ",
+                                )
+                                callbacks.onTextChange(updated)
+                            }
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                    )
+                }
+            }
         }
 
         if (state.previewUrl != null) {
@@ -842,6 +940,29 @@ private fun UnifiedCommentComposerCard(
 
         ComposerActionToolbar(state = state, callbacks = callbacks)
     }
+}
+
+@Composable
+private fun FormatQuickChip(
+    label: String,
+    bold: Boolean = false,
+    italic: Boolean = false,
+    strike: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Text(
+        text = label,
+        fontSize = 11.sp,
+        fontWeight = if (bold) FontWeight.ExtraBold else FontWeight.Medium,
+        fontStyle = if (italic) androidx.compose.ui.text.font.FontStyle.Italic else androidx.compose.ui.text.font.FontStyle.Normal,
+        textDecoration = if (strike) androidx.compose.ui.text.style.TextDecoration.LineThrough else androidx.compose.ui.text.style.TextDecoration.None,
+        color = AsuraTextMuted,
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(AsuraSurfaceHigh.copy(alpha = 0.65f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    )
 }
 
 @Composable

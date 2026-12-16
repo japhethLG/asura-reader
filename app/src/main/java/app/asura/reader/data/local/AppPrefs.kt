@@ -26,6 +26,13 @@ data class AppSettings(
     val lastTokenAttemptAt: Long = 0L,
     val lastKnownTokenBalance: Int = -1,
     val deviceVid: String = "",
+    val incognitoMode: Boolean = false,
+    val autoDeleteAfterRead: Boolean = false,
+    val keepLastDownloaded: Int = 3,
+    val onlineCacheCapMb: Int = 250,
+    val notifySocialAlerts: Boolean = true,
+    val lastNotifiedUnreadDms: Int = 0,
+    val lastNotifiedFriendReqs: Int = 0,
 )
 
 class AppPrefs(context: Context) {
@@ -57,6 +64,13 @@ class AppPrefs(context: Context) {
         lastTokenAttemptAt = prefs.getLong(KEY_LAST_TOKEN_ATTEMPT_AT, 0L),
         lastKnownTokenBalance = prefs.getInt(KEY_LAST_TOKEN_BALANCE, -1),
         deviceVid = prefs.getString(KEY_DEVICE_VID, "").orEmpty(),
+        incognitoMode = prefs.getBoolean(KEY_INCOGNITO_MODE, false),
+        autoDeleteAfterRead = prefs.getBoolean(KEY_AUTO_DELETE_READ, false),
+        keepLastDownloaded = prefs.getInt(KEY_KEEP_LAST_DL, 3).coerceIn(0, 20),
+        onlineCacheCapMb = prefs.getInt(KEY_CACHE_CAP_MB, 250).coerceIn(50, 2048),
+        notifySocialAlerts = prefs.getBoolean(KEY_NOTIFY_SOCIAL, true),
+        lastNotifiedUnreadDms = prefs.getInt(KEY_LAST_DMS, 0),
+        lastNotifiedFriendReqs = prefs.getInt(KEY_LAST_FRIEND_REQS, 0),
     )
 
     fun update(transform: (AppSettings) -> AppSettings) {
@@ -83,11 +97,20 @@ class AppPrefs(context: Context) {
             .putLong(KEY_LAST_TOKEN_ATTEMPT_AT, next.lastTokenAttemptAt)
             .putInt(KEY_LAST_TOKEN_BALANCE, next.lastKnownTokenBalance)
             .putString(KEY_DEVICE_VID, next.deviceVid)
+            .putBoolean(KEY_INCOGNITO_MODE, next.incognitoMode)
+            .putBoolean(KEY_AUTO_DELETE_READ, next.autoDeleteAfterRead)
+            .putInt(KEY_KEEP_LAST_DL, next.keepLastDownloaded)
+            .putInt(KEY_CACHE_CAP_MB, next.onlineCacheCapMb)
+            .putBoolean(KEY_NOTIFY_SOCIAL, next.notifySocialAlerts)
+            .putInt(KEY_LAST_DMS, next.lastNotifiedUnreadDms)
+            .putInt(KEY_LAST_FRIEND_REQS, next.lastNotifiedFriendReqs)
             .apply()
     }
 
     companion object {
         val CHECK_INTERVALS = listOf(1, 3, 6, 12, 24)
+        val CACHE_CAP_OPTIONS_MB = listOf(100, 250, 500, 1024)
+        val KEEP_LAST_OPTIONS = listOf(0, 1, 3, 5, 10)
 
         private const val KEY_CHECK_NEW = "check_new_chapters"
         private const val KEY_SMART_SCHEDULE = "smart_schedule"
@@ -109,5 +132,12 @@ class AppPrefs(context: Context) {
         private const val KEY_LAST_TOKEN_ATTEMPT_AT = "last_token_attempt_at"
         private const val KEY_LAST_TOKEN_BALANCE = "last_known_token_balance"
         private const val KEY_DEVICE_VID = "device_vid"
+        private const val KEY_INCOGNITO_MODE = "incognito_mode"
+        private const val KEY_AUTO_DELETE_READ = "auto_delete_after_read"
+        private const val KEY_KEEP_LAST_DL = "keep_last_downloaded"
+        private const val KEY_CACHE_CAP_MB = "online_cache_cap_mb"
+        private const val KEY_NOTIFY_SOCIAL = "notify_social_alerts"
+        private const val KEY_LAST_DMS = "last_notified_unread_dms"
+        private const val KEY_LAST_FRIEND_REQS = "last_notified_friend_reqs"
     }
 }

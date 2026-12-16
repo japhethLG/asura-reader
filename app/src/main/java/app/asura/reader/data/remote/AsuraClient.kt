@@ -806,6 +806,57 @@ class AsuraClient(
         authedMutation("DELETE", "$base/api/me/friends/$friendshipId", null)
     }
 
+    /** Best-effort fetch of website account notifications (gracefully returns empty if unavailable). */
+    fun siteNotifications(limit: Int = 40): List<SiteNotification> = runCatching {
+        val raw = get("$base/api/me/notifications?limit=$limit")
+        val root = json.parseToJsonElement(raw)
+        val arr = when (root) {
+            is JsonArray -> root
+            is JsonObject -> root.array("notifications")
+                ?: root.array("items")
+                ?: root.obj("data")?.array("notifications")
+                ?: root.obj("data")?.array("items")
+                ?: root.array("data")
+            else -> null
+        }.orEmpty()
+        arr.mapNotNull { el ->
+            val o = el as? JsonObject ?: return@mapNotNull null
+            val id = o.string("id").ifBlank { o.number("id").toLong().toString() }
+            val type = o.string("type").ifBlank { o.string("kind") }.lowercase()
+            val title = o.string("title").ifBlank {
+                when {
+                    type.contains("reply") -> "New comment reply"
+                    type.contains("like") -> "Someone liked your comment"
+                    type.contains("friend") -> "Friend activity"
+                    type.contains("chapter") || type.contains("series") -> "New release"
+                    else -> "Notification"
+                }
+            }
+            val body = o.string("body").ifBlank { o.string("message").ifBlank { o.string("content") } }
+            val slug = o.string("series_slug").ifBlank { o.string("slug") }
+            val ch = o.number("chapter_number").takeIf { it > 0.0 }
+            val user = o.string("actor_username").ifBlank { o.string("username") }
+            val isRead = o.bool("is_read") || o.bool("read") || o.string("read_at").isNotBlank()
+            val createdAt = o.string("created_at").takeIf { it.isNotBlank() }
+            if (body.isBlank() && title.isBlank()) return@mapNotNull null
+            SiteNotification(
+                id = id,
+                kind = type.ifBlank { "site" },
+                title = title,
+                body = body.ifBlank { title },
+                seriesSlug = slug,
+                chapterNumber = ch,
+                username = user,
+                isRead = isRead,
+                createdAt = createdAt,
+            )
+        }
+    }.getOrDefault(emptyList())
+
+    fun markAllSiteNotificationsRead() {
+        runCatching { authedMutation("POST", "$base/api/me/notifications/read-all", "{}") }
+    }
+
     // For You / Discovery & Site Reports ----------------------------------------------
 
     fun discoveryRecommendations(): ForYouFeed {

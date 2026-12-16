@@ -11,6 +11,19 @@ enum class ReadingWidth(val label: String, val fraction: Float) {
     Narrow("80%", 0.8f),
 }
 
+enum class ReadingMode(val label: String) {
+    Vertical("Webtoon"),
+    PagedLtr("Paged LTR"),
+    PagedRtl("Manga RTL"),
+}
+
+enum class ColorFilterMode(val label: String) {
+    None("Off"),
+    Warm("Warm"),
+    Sepia("Sepia"),
+    DarkTint("Night"),
+}
+
 data class ReaderSettings(
     val width: ReadingWidth = ReadingWidth.Full,
     val pageGapDp: Int = 0,
@@ -19,6 +32,14 @@ data class ReaderSettings(
     val keepScreenOn: Boolean = true,
     val dimmer: Float = 0f,
     val showProgressBar: Boolean = true,
+    val readingMode: ReadingMode = ReadingMode.Vertical,
+    val autoScrollSpeed: Float = 1.0f,
+    val autoNextChapter: Boolean = false,
+    val preloadNextChapter: Boolean = true,
+    val brightness: Float = -1f, // -1f = system default, 0.05f..1.0f = custom
+    val colorFilter: ColorFilterMode = ColorFilterMode.None,
+    val cropMargins: Boolean = false,
+    val showPercentBadge: Boolean = true,
 )
 
 class ReaderPrefs(context: Context) {
@@ -27,9 +48,16 @@ class ReaderPrefs(context: Context) {
     private val _settings = MutableStateFlow(read())
     val settings: StateFlow<ReaderSettings> = _settings.asStateFlow()
 
+    val current: ReaderSettings get() = _settings.value
+
     private fun read(): ReaderSettings {
         val widthName = prefs.getString(KEY_WIDTH, ReadingWidth.Full.name)
         val width = ReadingWidth.entries.firstOrNull { it.name == widthName } ?: ReadingWidth.Full
+        val modeName = prefs.getString(KEY_READING_MODE, ReadingMode.Vertical.name)
+        val mode = ReadingMode.entries.firstOrNull { it.name == modeName } ?: ReadingMode.Vertical
+        val filterName = prefs.getString(KEY_COLOR_FILTER, ColorFilterMode.None.name)
+        val filter = ColorFilterMode.entries.firstOrNull { it.name == filterName } ?: ColorFilterMode.None
+        val rawBrightness = prefs.getFloat(KEY_BRIGHTNESS, -1f)
         return ReaderSettings(
             width = width,
             pageGapDp = prefs.getInt(KEY_PAGE_GAP, 0).coerceIn(0, 12),
@@ -38,6 +66,14 @@ class ReaderPrefs(context: Context) {
             keepScreenOn = prefs.getBoolean(KEY_KEEP_SCREEN_ON, true),
             dimmer = prefs.getFloat(KEY_DIMMER, 0f).coerceIn(0f, 0.7f),
             showProgressBar = prefs.getBoolean(KEY_SHOW_PROGRESS_BAR, true),
+            readingMode = mode,
+            autoScrollSpeed = prefs.getFloat(KEY_AUTO_SCROLL_SPEED, 1.0f).coerceIn(0.4f, 3.0f),
+            autoNextChapter = prefs.getBoolean(KEY_AUTO_NEXT, false),
+            preloadNextChapter = prefs.getBoolean(KEY_PRELOAD_NEXT, true),
+            brightness = if (rawBrightness < 0f) -1f else rawBrightness.coerceIn(0.05f, 1.0f),
+            colorFilter = filter,
+            cropMargins = prefs.getBoolean(KEY_CROP_MARGINS, false),
+            showPercentBadge = prefs.getBoolean(KEY_SHOW_PERCENT_BADGE, true),
         )
     }
 
@@ -52,6 +88,14 @@ class ReaderPrefs(context: Context) {
             .putBoolean(KEY_KEEP_SCREEN_ON, next.keepScreenOn)
             .putFloat(KEY_DIMMER, next.dimmer)
             .putBoolean(KEY_SHOW_PROGRESS_BAR, next.showProgressBar)
+            .putString(KEY_READING_MODE, next.readingMode.name)
+            .putFloat(KEY_AUTO_SCROLL_SPEED, next.autoScrollSpeed)
+            .putBoolean(KEY_AUTO_NEXT, next.autoNextChapter)
+            .putBoolean(KEY_PRELOAD_NEXT, next.preloadNextChapter)
+            .putFloat(KEY_BRIGHTNESS, next.brightness)
+            .putString(KEY_COLOR_FILTER, next.colorFilter.name)
+            .putBoolean(KEY_CROP_MARGINS, next.cropMargins)
+            .putBoolean(KEY_SHOW_PERCENT_BADGE, next.showPercentBadge)
             .apply()
     }
 
@@ -63,5 +107,13 @@ class ReaderPrefs(context: Context) {
         private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
         private const val KEY_DIMMER = "dimmer"
         private const val KEY_SHOW_PROGRESS_BAR = "show_progress_bar"
+        private const val KEY_READING_MODE = "reading_mode"
+        private const val KEY_AUTO_SCROLL_SPEED = "auto_scroll_speed"
+        private const val KEY_AUTO_NEXT = "auto_next_chapter"
+        private const val KEY_PRELOAD_NEXT = "preload_next_chapter"
+        private const val KEY_BRIGHTNESS = "brightness"
+        private const val KEY_COLOR_FILTER = "color_filter"
+        private const val KEY_CROP_MARGINS = "crop_margins"
+        private const val KEY_SHOW_PERCENT_BADGE = "show_percent_badge"
     }
 }

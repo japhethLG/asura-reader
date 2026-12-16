@@ -9,8 +9,11 @@ import app.asura.reader.data.local.ChapterRow
 import app.asura.reader.data.local.DownloadedSeries
 import app.asura.reader.data.local.LibraryItem
 import app.asura.reader.data.local.LibraryStore
+import app.asura.reader.data.local.LocalNotification
+import app.asura.reader.data.local.ReadingStatus
 import app.asura.reader.data.local.SeriesRow
 import app.asura.reader.data.remote.AccountSettingsState
+import app.asura.reader.data.remote.SiteNotification
 import app.asura.reader.data.remote.AsuraClient
 import app.asura.reader.data.remote.BrowseFilter
 import app.asura.reader.data.remote.BrowsePage
@@ -100,6 +103,15 @@ class LibraryRepository(
 
     fun downloadedSeries(): Flow<List<DownloadedSeries>> =
         changes.map { store.downloadedSeries() }.flowOn(Dispatchers.IO)
+
+    fun searchHistory(): Flow<List<String>> =
+        changes.map { store.searchHistory() }.flowOn(Dispatchers.IO)
+
+    fun localNotifications(): Flow<List<LocalNotification>> =
+        changes.map { store.localNotifications() }.flowOn(Dispatchers.IO)
+
+    fun unreadLocalNotificationCount(): Flow<Int> =
+        changes.map { store.unreadLocalNotificationCount() }.flowOn(Dispatchers.IO)
 
     // Network -------------------------------------------------------------------------
 
@@ -275,9 +287,84 @@ class LibraryRepository(
 
     suspend fun markChapterRead(seriesId: Long, number: Double, read: Boolean = true) =
         withContext(Dispatchers.IO) {
+            if (appPrefs.current.incognitoMode && read) return@withContext
             store.markChapterRead(seriesId, number, read)
-            if (read) backgroundScope.launch { registerChapterRead(seriesId, number, markRead = true) }
+            if (read) {
+                backgroundScope.launch { registerChapterRead(seriesId, number, markRead = true) }
+                if (appPrefs.current.autoDeleteAfterRead) {
+                    cleanupReadDownloads(seriesId)
+                }
+            }
         }
+
+    suspend fun markChaptersRead(seriesId: Long, numbers: Collection<Double>, read: Boolean) =
+        withContext(Dispatchers.IO) {
+            store.markChaptersRead(seriesId, numbers, read)
+            if (read) {
+                numbers.maxOrNull()?.let { maxNum ->
+                    backgroundScope.launch { registerChapterRead(seriesId, maxNum, markRead = true) }
+                }
+                if (appPrefs.current.autoDeleteAfterRead) {
+                    cleanupReadDownloads(seriesId)
+                }
+            }
+        }
+
+    suspend fun saveReadingProgress(seriesId: Long, number: Double, offsetPx: Int, percent: Int) =
+        withContext(Dispatchers.IO) {
+            if (appPrefs.current.incognitoMode) return@withContext
+            store.saveProgress(seriesId, number, offsetPx, percent)
+            app.asura.reader.widget.AsuraWidgetProvider.requestUpdate(context)
+            if (percent >= 92 && appPrefs.current.autoDeleteAfterRead) {
+                cleanupReadDownloads(seriesId)
+            }
+        }
+
+    suspend fun setReadingStatus(seriesId: Long, status: ReadingStatus) =
+        withContext(Dispatchers.IO) {
+            store.setReadingStatus(seriesId, status)
+        }
+
+    suspend fun recordSearch(query: String) = withContext(Dispatchers.IO) {
+        store.recordSearch(query)
+    }
+
+    suspend fun deleteSearch(query: String) = withContext(Dispatchers.IO) {
+        store.deleteSearch(query)
+    }
+
+    suspend fun clearSearchHistory() = withContext(Dispatchers.IO) {
+        store.clearSearchHistory()
+    }
+
+    suspend fun siteNotifications(): List<SiteNotification> = withContext(Dispatchers.IO) {
+        if (accountPrefs.current == null) return@withContext emptyList()
+        api.siteNotifications()
+    }
+
+    suspend fun markAllNotificationsRead() = withContext(Dispatchers.IO) {
+        store.markAllLocalNotificationsRead()
+        if (accountPrefs.current != null) api.markAllSiteNotificationsRead()
+    }
+
+    suspend fun markLocalNotificationRead(id: Long) = withContext(Dispatchers.IO) {
+        store.markLocalNotificationRead(id)
+    }
+
+    suspend fun clearLocalNotifications() = withContext(Dispatchers.IO) {
+        store.clearLocalNotifications()
+    }
+
+    /** Resolves a series by slug (from deep links or notifications), fetching it if not yet cached. */
+    suspend fun resolveSeriesBySlug(slug: String): SeriesRow? = withContext(Dispatchers.IO) {
+        val clean = slug.trim().trim('/')
+        if (clean.isBlank()) return@withContext null
+        store.seriesBySlug(clean) ?: runCatching {
+            val detail = api.series(clean)
+            store.upsertSeries(detail, followed = false)
+            store.series(detail.id)
+        }.getOrNull()
+    }
 
     suspend fun markChaptersReadUpTo(seriesId: Long, number: Double) =
         withContext(Dispatchers.IO) {
@@ -719,10 +806,10 @@ class LibraryRepository(
     }
 
     /**
-     * Silently warms the online cache for the next chapter so tapping "Next Chapter" opens
-     * almost immediately. Swallows failures because preloading is strictly best-effort.
+     * Silently warms the online cache for the next chapter (first [maxPages] panels) so tapping
+     * "Next Chapter" opens Panel 1 immediately without waiting on the full chapter.
      */
-    suspend fun preloadChapter(seriesId: Long, number: Double) = withContext(Dispatchers.IO) {
+    suspend fun preloadChapter(seriesId: Long, number: Double, maxPages: Int = 5) = withContext(Dispatchers.IO) {
         runCatching {
             val chapter = store.chapter(seriesId, number)
             if (chapter?.downloaded == true || chapter?.isPremium == true) return@runCatching
@@ -731,12 +818,65 @@ class LibraryRepository(
             if (detail.locked || detail.pages.isEmpty()) return@runCatching
             val directory = File(context.cacheDir, "online/$seriesId/${number.chapterKey()}")
             directory.mkdirs()
-            detail.pages.forEachIndexed { index, page ->
+            val limit = if (maxPages > 0) minOf(maxPages, detail.pages.size) else detail.pages.size
+            for (index in 0 until limit) {
+                val page = detail.pages[index]
                 val target = File(directory, pageFileName(index))
                 if (!target.exists() || target.length() == 0L) {
                     api.downloadImage(page.url, target)
                 }
             }
+            enforceOnlineCacheCap()
+        }
+    }
+
+    /** Prunes oldest cached online chapter folders if total online cache exceeds user's MB cap. */
+    fun enforceOnlineCacheCap() {
+        runCatching {
+            val root = File(context.cacheDir, "online")
+            if (!root.exists()) return@runCatching
+            val capBytes = appPrefs.current.onlineCacheCapMb.toLong().coerceAtLeast(50L) * 1024L * 1024L
+            val chapterDirs = mutableListOf<Triple<File, Long, Long>>()
+            var total = 0L
+            root.listFiles()?.forEach { seriesDir ->
+                seriesDir.listFiles()?.forEach { chDir ->
+                    if (chDir.isDirectory) {
+                        val size = directoryBytes(chDir)
+                        total += size
+                        chapterDirs += Triple(chDir, chDir.lastModified(), size)
+                    }
+                }
+            }
+            if (total <= capBytes) return@runCatching
+            chapterDirs.sortBy { it.second } // oldest modified first
+            for ((dir, _, size) in chapterDirs) {
+                if (total <= capBytes * 8 / 10) break
+                if (dir.deleteRecursively()) total -= size
+            }
+        }
+    }
+
+    /** Deletes read downloaded chapters for [seriesId], keeping the most recent [keepLast] downloaded chapters. */
+    suspend fun cleanupReadDownloads(seriesId: Long): Int = withContext(Dispatchers.IO) {
+        val keepLast = appPrefs.current.keepLastDownloaded.coerceAtLeast(0)
+        val downloaded = store.downloadedChapters(seriesId).sortedByDescending { it.number }
+        val toKeep = downloaded.take(keepLast).mapTo(HashSet()) { it.number }
+        var removed = 0
+        for (ch in downloaded) {
+            if (ch.isRead && ch.number !in toKeep) {
+                ch.localDir?.let { runCatching { File(it).deleteRecursively() } }
+                store.clearChapter(seriesId, ch.number)
+                removed++
+            }
+        }
+        removed
+    }
+
+    suspend fun deleteDownloads(seriesId: Long, numbers: Collection<Double>) = withContext(Dispatchers.IO) {
+        numbers.forEach { num ->
+            val chapter = store.chapter(seriesId, num)
+            chapter?.localDir?.let { runCatching { File(it).deleteRecursively() } }
+            store.clearChapter(seriesId, num)
         }
     }
 

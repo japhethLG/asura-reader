@@ -15,6 +15,41 @@ object ChapterState {
     const val FAILED = 4
 }
 
+enum class ReadingStatus(val key: String, val label: String) {
+    Reading("reading", "Reading"),
+    PlanToRead("plan_to_read", "Plan to Read"),
+    OnHold("on_hold", "On Hold"),
+    Completed("completed", "Completed"),
+    Dropped("dropped", "Dropped"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): ReadingStatus =
+            entries.firstOrNull { it.key == key } ?: Reading
+    }
+}
+
+data class LocalNotification(
+    val id: Long,
+    val kind: String, // "new_chapter", "download", "dm", "friend_request", "site"
+    val title: String,
+    val body: String,
+    val seriesId: Long = 0L,
+    val seriesSlug: String = "",
+    val chapterNumber: Double? = null,
+    val username: String = "",
+    val isRead: Boolean = false,
+    val createdAt: Long = 0L,
+)
+
+data class ProgressSnapshot(
+    val seriesId: Long,
+    val chapter: Double,
+    val offsetPx: Int,
+    val percent: Int,
+    val updatedAt: Long,
+)
+
 data class SeriesRow(
     val id: Long,
     val slug: String,
@@ -36,6 +71,7 @@ data class SeriesRow(
     val bookmarkCount: Long = 0L,
     val banner: String = "",
     val autoDownload: Boolean = false,
+    val readingStatus: String = ReadingStatus.Reading.key,
 )
 
 data class ChapterRow(
@@ -54,6 +90,8 @@ data class ChapterRow(
     val earlyAccessUntil: String? = null,
     val isRead: Boolean = false,
     val readAt: Long? = null,
+    val readPercent: Int = 0,
+    val scrollOffset: Int = 0,
 ) {
     val downloaded: Boolean get() = state == ChapterState.DOWNLOADED
 }
@@ -63,6 +101,7 @@ data class LibraryItem(
     val downloadedChapters: Int,
     val readChapter: Double?,
     val readPage: Int,
+    val readPercent: Int = 0,
     val unreadChapters: Int = 0,
     val lastReadAt: Long = 0L,
 )
@@ -154,6 +193,7 @@ class LibraryStore(context: Context) {
             put("bookmark_count", detail.bookmarkCount)
             put("banner", detail.banner.ifBlank { existing?.banner ?: "" })
             put("auto_download", if (existing?.autoDownload == true) 1 else 0)
+            put("reading_status", existing?.readingStatus ?: ReadingStatus.Reading.key)
         }
 
         write.beginTransaction()
@@ -178,6 +218,8 @@ class LibraryStore(context: Context) {
                     put("early_access_until", chapter.earlyAccessUntil)
                     put("is_read", if (previous?.isRead == true) 1 else 0)
                     put("read_at", previous?.readAt)
+                    put("read_percent", previous?.readPercent ?: 0)
+                    put("scroll_offset", previous?.scrollOffset ?: 0)
                 }
                 write.insertWithOnConflict(
                     "chapters",
@@ -201,6 +243,12 @@ class LibraryStore(context: Context) {
 
     fun setAutoDownload(id: Long, enabled: Boolean) {
         val values = ContentValues().apply { put("auto_download", if (enabled) 1 else 0) }
+        write.update("series", values, "id = ?", arrayOf(id.toString()))
+        bump()
+    }
+
+    fun setReadingStatus(id: Long, status: ReadingStatus) {
+        val values = ContentValues().apply { put("reading_status", status.key) }
         write.update("series", values, "id = ?", arrayOf(id.toString()))
         bump()
     }
@@ -323,7 +371,13 @@ class LibraryStore(context: Context) {
     fun markChapterRead(seriesId: Long, number: Double, read: Boolean = true) {
         val values = ContentValues().apply {
             put("is_read", if (read) 1 else 0)
-            if (read) put("read_at", System.currentTimeMillis()) else putNull("read_at")
+            if (read) {
+                put("read_at", System.currentTimeMillis())
+            } else {
+                putNull("read_at")
+                put("read_percent", 0)
+                put("scroll_offset", 0)
+            }
         }
         write.update(
             "chapters",
@@ -334,10 +388,42 @@ class LibraryStore(context: Context) {
         bump()
     }
 
+    fun markChaptersRead(seriesId: Long, numbers: Collection<Double>, read: Boolean) {
+        if (numbers.isEmpty()) return
+        val now = System.currentTimeMillis()
+        write.beginTransaction()
+        try {
+            numbers.forEach { num ->
+                val values = ContentValues().apply {
+                    put("is_read", if (read) 1 else 0)
+                    if (read) {
+                        put("read_at", now)
+                        put("read_percent", 100)
+                    } else {
+                        putNull("read_at")
+                        put("read_percent", 0)
+                        put("scroll_offset", 0)
+                    }
+                }
+                write.update(
+                    "chapters",
+                    values,
+                    "series_id = ? AND number = ?",
+                    arrayOf(seriesId.toString(), num.toString()),
+                )
+            }
+            write.setTransactionSuccessful()
+        } finally {
+            write.endTransaction()
+        }
+        bump()
+    }
+
     fun markChaptersReadUpTo(seriesId: Long, maxNumber: Double) {
         val values = ContentValues().apply {
             put("is_read", 1)
             put("read_at", System.currentTimeMillis())
+            put("read_percent", 100)
         }
         write.update(
             "chapters",
@@ -374,28 +460,56 @@ class LibraryStore(context: Context) {
      * page is several screens tall. The column is still called `page` for schema
      * compatibility, but holds the offset.
      */
-    fun saveProgress(seriesId: Long, chapter: Double, offsetPx: Int) {
-        val previous = progress(seriesId)
+    fun saveProgress(seriesId: Long, chapter: Double, offsetPx: Int, percent: Int = -1) {
+        val previous = progressDetail(seriesId)
+        val clampedPct = if (percent >= 0) percent.coerceIn(0, 100) else (previous?.takeIf { it.chapter == chapter }?.percent ?: 0)
+        val now = System.currentTimeMillis()
         val values = ContentValues().apply {
             put("series_id", seriesId)
             put("chapter", chapter)
             put("page", offsetPx)
-            put("updated_at", System.currentTimeMillis())
+            put("percent", clampedPct)
+            put("updated_at", now)
         }
         write.insertWithOnConflict("progress", null, values, SQLiteDatabase.CONFLICT_REPLACE)
-        if (previous == null || previous.first != chapter) {
+
+        val chapterValues = ContentValues().apply {
+            put("scroll_offset", offsetPx.coerceAtLeast(0))
+            if (percent >= 0) {
+                put("read_percent", clampedPct)
+                if (clampedPct >= 92) {
+                    put("is_read", 1)
+                    put("read_at", now)
+                }
+            }
+        }
+        write.update(
+            "chapters",
+            chapterValues,
+            "series_id = ? AND number = ?",
+            arrayOf(seriesId.toString(), chapter.toString()),
+        )
+
+        if (previous == null || previous.chapter != chapter || kotlin.math.abs(previous.percent - clampedPct) >= 2) {
             bump()
         }
     }
 
     /** The last chapter read and the offset within it, in display pixels. */
-    fun progress(seriesId: Long): Pair<Double, Int>? {
+    fun progress(seriesId: Long): Pair<Double, Int>? =
+        progressDetail(seriesId)?.let { it.chapter to it.offsetPx }
+
+    fun progressDetail(seriesId: Long): ProgressSnapshot? {
         read.query("progress", null, "series_id = ?", arrayOf(seriesId.toString()), null, null, null)
             .use { cursor ->
                 if (!cursor.moveToFirst()) return null
-                val chapter = cursor.getDouble(cursor.getColumnIndexOrThrow("chapter"))
-                val page = cursor.getInt(cursor.getColumnIndexOrThrow("page"))
-                return chapter to page
+                return ProgressSnapshot(
+                    seriesId = seriesId,
+                    chapter = cursor.getDouble(cursor.getColumnIndexOrThrow("chapter")),
+                    offsetPx = cursor.getInt(cursor.getColumnIndexOrThrow("page")),
+                    percent = cursor.getInt(cursor.getColumnIndexOrThrow("percent")),
+                    updatedAt = cursor.getLong(cursor.getColumnIndexOrThrow("updated_at")),
+                )
             }
     }
 
@@ -443,6 +557,7 @@ class LibraryStore(context: Context) {
                    (SELECT COUNT(*) FROM chapters c WHERE c.series_id = s.id AND c.is_read = 0 AND c.is_premium = 0) AS unread_chapters,
                    (SELECT p.chapter FROM progress p WHERE p.series_id = s.id) AS read_chapter,
                    (SELECT p.page FROM progress p WHERE p.series_id = s.id) AS read_page,
+                   COALESCE((SELECT p.percent FROM progress p WHERE p.series_id = s.id), 0) AS read_percent,
                    COALESCE((SELECT p.updated_at FROM progress p WHERE p.series_id = s.id), 0) AS last_read_at
             FROM series s
             WHERE s.followed = 1
@@ -460,6 +575,7 @@ class LibraryStore(context: Context) {
                     ),
                     readChapter = readChapter,
                     readPage = cursor.getInt(cursor.getColumnIndexOrThrow("read_page")),
+                    readPercent = cursor.getInt(cursor.getColumnIndexOrThrow("read_percent")),
                     unreadChapters = cursor.getInt(cursor.getColumnIndexOrThrow("unread_chapters")),
                     lastReadAt = cursor.getLong(cursor.getColumnIndexOrThrow("last_read_at")),
                 )
@@ -475,6 +591,7 @@ class LibraryStore(context: Context) {
                    (SELECT COUNT(*) FROM chapters c WHERE c.series_id = s.id AND c.is_read = 0 AND c.is_premium = 0) AS unread_chapters,
                    p.chapter AS read_chapter,
                    p.page AS read_page,
+                   p.percent AS read_percent,
                    p.updated_at AS last_read_at
             FROM progress p
             JOIN series s ON s.id = p.series_id
@@ -490,6 +607,7 @@ class LibraryStore(context: Context) {
                     downloadedChapters = cursor.getInt(cursor.getColumnIndexOrThrow("downloaded_chapters")),
                     readChapter = cursor.columnDoubleOrNull("read_chapter"),
                     readPage = cursor.getInt(cursor.getColumnIndexOrThrow("read_page")),
+                    readPercent = cursor.getInt(cursor.getColumnIndexOrThrow("read_percent")),
                     unreadChapters = cursor.getInt(cursor.getColumnIndexOrThrow("unread_chapters")),
                     lastReadAt = cursor.getLong(cursor.getColumnIndexOrThrow("last_read_at")),
                 )
@@ -555,6 +673,208 @@ class LibraryStore(context: Context) {
     fun downloadedChapters(seriesId: Long): List<ChapterRow> =
         chapters(seriesId).filter { it.downloaded }
 
+    // Search history ------------------------------------------------------------------
+
+    fun searchHistory(limit: Int = 12): List<String> {
+        read.query("search_history", arrayOf("query"), null, null, null, null, "updated_at DESC", limit.toString())
+            .use { cursor ->
+                val out = ArrayList<String>(cursor.count)
+                while (cursor.moveToNext()) out += cursor.getString(0)
+                return out
+            }
+    }
+
+    fun recordSearch(query: String) {
+        val clean = query.trim()
+        if (clean.length < 2) return
+        val values = ContentValues().apply {
+            put("query", clean)
+            put("updated_at", System.currentTimeMillis())
+        }
+        write.insertWithOnConflict("search_history", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        bump()
+    }
+
+    fun deleteSearch(query: String) {
+        write.delete("search_history", "query = ?", arrayOf(query))
+        bump()
+    }
+
+    fun clearSearchHistory() {
+        write.delete("search_history", null, null)
+        bump()
+    }
+
+    // Local notifications inbox -------------------------------------------------------
+
+    fun localNotifications(limit: Int = 80): List<LocalNotification> {
+        read.query("notifications", null, null, null, null, null, "created_at DESC", limit.toString())
+            .use { cursor ->
+                val out = ArrayList<LocalNotification>(cursor.count)
+                while (cursor.moveToNext()) {
+                    out += LocalNotification(
+                        id = cursor.getLong(cursor.getColumnIndexOrThrow("id")),
+                        kind = cursor.getString(cursor.getColumnIndexOrThrow("kind")),
+                        title = cursor.getString(cursor.getColumnIndexOrThrow("title")),
+                        body = cursor.getString(cursor.getColumnIndexOrThrow("body")),
+                        seriesId = cursor.getLong(cursor.getColumnIndexOrThrow("series_id")),
+                        seriesSlug = cursor.getString(cursor.getColumnIndexOrThrow("series_slug")) ?: "",
+                        chapterNumber = cursor.columnDoubleOrNull("chapter_number"),
+                        username = cursor.getString(cursor.getColumnIndexOrThrow("username")) ?: "",
+                        isRead = cursor.getInt(cursor.getColumnIndexOrThrow("is_read")) != 0,
+                        createdAt = cursor.getLong(cursor.getColumnIndexOrThrow("created_at")),
+                    )
+                }
+                return out
+            }
+    }
+
+    fun unreadLocalNotificationCount(): Int {
+        read.rawQuery("SELECT COUNT(*) FROM notifications WHERE is_read = 0", null).use { cursor ->
+            return if (cursor.moveToFirst()) cursor.getInt(0) else 0
+        }
+    }
+
+    fun addLocalNotification(
+        kind: String,
+        title: String,
+        body: String,
+        seriesId: Long = 0L,
+        seriesSlug: String = "",
+        chapterNumber: Double? = null,
+        username: String = "",
+    ) {
+        val values = ContentValues().apply {
+            put("kind", kind)
+            put("title", title)
+            put("body", body)
+            put("series_id", seriesId)
+            put("series_slug", seriesSlug)
+            if (chapterNumber != null) put("chapter_number", chapterNumber) else putNull("chapter_number")
+            put("username", username)
+            put("is_read", 0)
+            put("created_at", System.currentTimeMillis())
+        }
+        write.insert("notifications", null, values)
+        // Trim oldest entries beyond 120 so the table stays lean
+        write.execSQL(
+            "DELETE FROM notifications WHERE id NOT IN (SELECT id FROM notifications ORDER BY created_at DESC LIMIT 120)",
+        )
+        bump()
+    }
+
+    fun markLocalNotificationRead(id: Long) {
+        val values = ContentValues().apply { put("is_read", 1) }
+        write.update("notifications", values, "id = ?", arrayOf(id.toString()))
+        bump()
+    }
+
+    fun markAllLocalNotificationsRead() {
+        val values = ContentValues().apply { put("is_read", 1) }
+        write.update("notifications", values, "is_read = 0", null)
+        bump()
+    }
+
+    fun clearLocalNotifications() {
+        write.delete("notifications", null, null)
+        bump()
+    }
+
+    // Backup & Restore helpers --------------------------------------------------------
+
+    fun allSeries(): List<SeriesRow> {
+        read.query("series", null, null, null, null, null, "id ASC").use { cursor ->
+            val out = ArrayList<SeriesRow>(cursor.count)
+            while (cursor.moveToNext()) out += cursor.toSeries()
+            return out
+        }
+    }
+
+    fun allReadOrStartedChapters(): List<ChapterRow> {
+        read.query("chapters", null, "is_read = 1 OR read_percent > 0", null, null, null, null).use { cursor ->
+            val out = ArrayList<ChapterRow>(cursor.count)
+            while (cursor.moveToNext()) out += cursor.toChapter()
+            return out
+        }
+    }
+
+    fun allProgress(): List<ProgressSnapshot> {
+        read.query("progress", null, null, null, null, null, null).use { cursor ->
+            val out = ArrayList<ProgressSnapshot>(cursor.count)
+            while (cursor.moveToNext()) {
+                out += ProgressSnapshot(
+                    seriesId = cursor.getLong(cursor.getColumnIndexOrThrow("series_id")),
+                    chapter = cursor.getDouble(cursor.getColumnIndexOrThrow("chapter")),
+                    offsetPx = cursor.getInt(cursor.getColumnIndexOrThrow("page")),
+                    percent = cursor.getInt(cursor.getColumnIndexOrThrow("percent")),
+                    updatedAt = cursor.getLong(cursor.getColumnIndexOrThrow("updated_at")),
+                )
+            }
+            return out
+        }
+    }
+
+    fun upsertBackupSeries(row: SeriesRow) {
+        val existing = series(row.id)
+        val values = ContentValues().apply {
+            put("id", row.id)
+            put("slug", row.slug)
+            put("title", row.title)
+            put("cover", row.cover)
+            put("description", row.description.ifBlank { existing?.description ?: "" })
+            put("status", row.status.ifBlank { existing?.status ?: "" })
+            put("type", row.type.ifBlank { existing?.type ?: "" })
+            put("author", row.author.ifBlank { existing?.author ?: "" })
+            put("artist", row.artist.ifBlank { existing?.artist ?: "" })
+            put("genres", if (row.genres.isNotEmpty()) row.genres.joinToString(GENRE_SEPARATOR) else existing?.genres?.joinToString(GENRE_SEPARATOR) ?: "")
+            put("rating", if (row.rating > 0) row.rating else existing?.rating ?: 0.0)
+            put("chapter_count", maxOf(row.chapterCount, existing?.chapterCount ?: 0))
+            put("followed", if (row.followed || existing?.followed == true) 1 else 0)
+            put("added_at", row.addedAt.takeIf { it > 0L } ?: existing?.addedAt ?: System.currentTimeMillis())
+            put("refreshed_at", existing?.refreshedAt ?: 0L)
+            put("alt_titles", existing?.altTitles ?: "")
+            put("popularity_rank", existing?.popularityRank ?: 0)
+            put("bookmark_count", existing?.bookmarkCount ?: 0L)
+            put("banner", existing?.banner ?: "")
+            put("auto_download", if (row.autoDownload || existing?.autoDownload == true) 1 else 0)
+            put("reading_status", row.readingStatus.ifBlank { ReadingStatus.Reading.key })
+        }
+        write.insertWithOnConflict("series", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        bump()
+    }
+
+    fun restoreChapterProgress(
+        seriesId: Long,
+        number: Double,
+        isRead: Boolean,
+        readAt: Long?,
+        readPercent: Int,
+        scrollOffset: Int,
+    ) {
+        val existing = chapter(seriesId, number)
+        if (existing != null) {
+            val values = ContentValues().apply {
+                put("is_read", if (isRead || existing.isRead) 1 else 0)
+                if (readAt != null) put("read_at", readAt)
+                put("read_percent", maxOf(readPercent, existing.readPercent))
+                put("scroll_offset", if (scrollOffset > 0) scrollOffset else existing.scrollOffset)
+            }
+            write.update("chapters", values, "series_id = ? AND number = ?", arrayOf(seriesId.toString(), number.toString()))
+        } else {
+            val values = ContentValues().apply {
+                put("series_id", seriesId)
+                put("number", number)
+                put("chapter_id", 0L)
+                put("is_read", if (isRead) 1 else 0)
+                if (readAt != null) put("read_at", readAt)
+                put("read_percent", readPercent.coerceIn(0, 100))
+                put("scroll_offset", scrollOffset.coerceAtLeast(0))
+            }
+            write.insertWithOnConflict("chapters", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+        }
+        bump()
+    }
+
     // Cursor mapping ------------------------------------------------------------------
 
     private fun Cursor.toSeries(): SeriesRow = SeriesRow(
@@ -580,6 +900,7 @@ class LibraryStore(context: Context) {
         bookmarkCount = getLong(getColumnIndexOrThrow("bookmark_count")),
         banner = getString(getColumnIndexOrThrow("banner")) ?: "",
         autoDownload = getInt(getColumnIndexOrThrow("auto_download")) != 0,
+        readingStatus = getString(getColumnIndexOrThrow("reading_status")) ?: ReadingStatus.Reading.key,
     )
 
     private fun Cursor.toChapter(): ChapterRow = ChapterRow(
@@ -598,6 +919,8 @@ class LibraryStore(context: Context) {
         earlyAccessUntil = getString(getColumnIndexOrThrow("early_access_until")),
         isRead = getInt(getColumnIndexOrThrow("is_read")) != 0,
         readAt = columnLongOrNull("read_at"),
+        readPercent = getInt(getColumnIndexOrThrow("read_percent")),
+        scrollOffset = getInt(getColumnIndexOrThrow("scroll_offset")),
     )
 
     private fun Cursor.columnLongOrNull(name: String): Long? {

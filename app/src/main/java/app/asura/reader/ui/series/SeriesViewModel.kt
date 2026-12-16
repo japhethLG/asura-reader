@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.asura.reader.data.Graph
 import app.asura.reader.data.local.ChapterRow
+import app.asura.reader.data.local.ReadingStatus
 import app.asura.reader.data.local.SeriesRow
 import app.asura.reader.data.remote.chapterKey
 import app.asura.reader.data.work.ChapterChecker
@@ -38,6 +39,8 @@ class SeriesViewModel(
     var chapters by mutableStateOf<List<ChapterRow>>(emptyList())
         private set
     var continueChapter by mutableStateOf<Double?>(null)
+        private set
+    var continuePercent by mutableStateOf(0)
         private set
     var hasProgress by mutableStateOf(false)
         private set
@@ -95,16 +98,17 @@ class SeriesViewModel(
     private suspend fun applyLocal(id: Long) {
         val loaded = withContext(Dispatchers.IO) { store.chapters(id) }
         val row = withContext(Dispatchers.IO) { store.series(id) }
-        val saved = withContext(Dispatchers.IO) { store.progress(id) }
-        val hasSaved = saved != null && loaded.any { it.number == saved.first }
+        val saved = withContext(Dispatchers.IO) { store.progressDetail(id) }
+        val hasSaved = saved != null && loaded.any { it.number == saved.chapter }
         val target = when {
-            hasSaved -> saved.first
+            hasSaved -> saved.chapter
             loaded.isNotEmpty() -> loaded.lastOrNull { !it.isPremium }?.number ?: loaded.last().number
             else -> null
         }
         chapters = loaded
         series = row
         continueChapter = target
+        continuePercent = if (hasSaved) saved.percent else 0
         hasProgress = hasSaved
     }
 
@@ -212,6 +216,34 @@ class SeriesViewModel(
         val id = idState.value ?: return
         viewModelScope.launch {
             repo.markChapterRead(id, number, read)
+        }
+    }
+
+    fun setReadingStatus(status: ReadingStatus) {
+        val id = idState.value ?: return
+        viewModelScope.launch {
+            if (series?.followed != true) repo.follow(id)
+            repo.setReadingStatus(id, status)
+            notice = "Status set to ${status.label}."
+        }
+    }
+
+    fun markBatchRead(numbers: Collection<Double>, read: Boolean) {
+        val id = idState.value ?: return
+        if (numbers.isEmpty()) return
+        viewModelScope.launch {
+            repo.markChaptersRead(id, numbers, read)
+            notice = if (read) "Marked ${numbers.size} chapter(s) as read." else "Marked ${numbers.size} chapter(s) as unread."
+        }
+    }
+
+    fun deleteBatchDownloads(numbers: Collection<Double>) {
+        val id = idState.value ?: return
+        if (numbers.isEmpty()) return
+        viewModelScope.launch {
+            numbers.forEach { Downloads.cancel(Graph.app, id, it) }
+            repo.deleteDownloads(id, numbers)
+            notice = "Deleted ${numbers.size} downloaded chapter(s)."
         }
     }
 

@@ -37,11 +37,17 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MarkEmailUnread
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
@@ -60,6 +66,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -95,6 +102,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.asura.reader.data.Graph
 import app.asura.reader.data.local.ChapterRow
 import app.asura.reader.data.local.ChapterState
+import app.asura.reader.data.local.ReadingStatus
 import app.asura.reader.data.local.SeriesRow
 import app.asura.reader.data.remote.CommentTarget
 import app.asura.reader.data.remote.chapterKey
@@ -214,6 +222,7 @@ fun SeriesScreen(
                         downloadedCount = allChapters.count { it.downloaded },
                         chapters = visibleChapters,
                         continueChapter = viewModel.continueChapter,
+                        continuePercent = viewModel.continuePercent,
                         hasProgress = viewModel.hasProgress,
                         firstChapter = viewModel.firstFreeChapter,
                         latestChapter = viewModel.latestFreeChapter,
@@ -226,6 +235,7 @@ fun SeriesScreen(
                         onRead = { target -> onRead(series.id, target) },
                         onToggleFollow = viewModel::toggleFollow,
                         onToggleAutoDownload = viewModel::toggleAutoDownload,
+                        onSetStatus = viewModel::setReadingStatus,
                         onCoverClick = { showCoverViewer = true },
                         onRateClick = {
                             if (session == null) onOpenLogin() else showRateDialog = true
@@ -244,6 +254,8 @@ fun SeriesScreen(
                         onCancel = viewModel::cancelDownload,
                         onMarkRead = viewModel::markRead,
                         onMarkReadUpTo = viewModel::markReadUpTo,
+                        onBatchMarkRead = viewModel::markBatchRead,
+                        onBatchDeleteDownloads = viewModel::deleteBatchDownloads,
                     )
                 }
             }
@@ -281,6 +293,7 @@ private fun SeriesBody(
     downloadedCount: Int,
     chapters: List<ChapterRow>,
     continueChapter: Double?,
+    continuePercent: Int,
     hasProgress: Boolean,
     firstChapter: Double?,
     latestChapter: Double?,
@@ -293,6 +306,7 @@ private fun SeriesBody(
     onRead: (Double) -> Unit,
     onToggleFollow: () -> Unit,
     onToggleAutoDownload: () -> Unit,
+    onSetStatus: (ReadingStatus) -> Unit,
     onCoverClick: () -> Unit,
     onRateClick: () -> Unit,
     onOpenLogin: () -> Unit,
@@ -309,8 +323,12 @@ private fun SeriesBody(
     onCancel: (Double) -> Unit,
     onMarkRead: (Double, Boolean) -> Unit,
     onMarkReadUpTo: (Double) -> Unit,
+    onBatchMarkRead: (Collection<Double>, Boolean) -> Unit,
+    onBatchDeleteDownloads: (Collection<Double>) -> Unit,
 ) {
     var activeTab by remember(series.id) { mutableStateOf(SeriesTab.Chapters) }
+    var selectionMode by remember(series.id) { mutableStateOf(false) }
+    var selectedNumbers by remember(series.id) { mutableStateOf<Set<Double>>(emptySet()) }
     val commentsController = remember(series.id) { CommentsController(CommentTarget.Series(series.id)) }
     val session by Graph.accountPrefs.session.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -320,11 +338,16 @@ private fun SeriesBody(
         if (activeTab == SeriesTab.Comments && commentsController.items.isEmpty() && commentsController.loading) {
             commentsController.load()
         }
+        if (activeTab != SeriesTab.Chapters && selectionMode) {
+            selectionMode = false
+            selectedNumbers = emptySet()
+        }
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 28.dp),
+        contentPadding = PaddingValues(bottom = if (selectionMode) 96.dp else 28.dp),
     ) {
         item(key = "header") {
             SeriesHeader(
@@ -332,12 +355,14 @@ private fun SeriesBody(
                 chapterCount = totalChapterCount,
                 downloadedCount = downloadedCount,
                 continueChapter = continueChapter,
+                continuePercent = continuePercent,
                 hasProgress = hasProgress,
                 firstChapter = firstChapter,
                 latestChapter = latestChapter,
                 onRead = onRead,
                 onToggleFollow = onToggleFollow,
                 onToggleAutoDownload = onToggleAutoDownload,
+                onSetStatus = onSetStatus,
                 onCoverClick = onCoverClick,
                 onRateClick = onRateClick,
                 onGenreClick = onGenreClick,
@@ -400,6 +425,26 @@ private fun SeriesBody(
                             .padding(horizontal = 7.dp, vertical = 2.dp),
                     )
                     Spacer(Modifier.weight(1f))
+                    TextButton(
+                        onClick = {
+                            selectionMode = !selectionMode
+                            selectedNumbers = emptySet()
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (selectionMode) Icons.Default.Close else Icons.Default.Checklist,
+                            contentDescription = null,
+                            tint = if (selectionMode) AsuraPurple else AsuraTextMuted,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = if (selectionMode) "Done" else "Select",
+                            fontSize = 12.sp,
+                            color = if (selectionMode) AsuraAccent else AsuraTextMuted,
+                        )
+                    }
                     TextButton(
                         onClick = onToggleSort,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
@@ -500,9 +545,15 @@ private fun SeriesBody(
             }
         } else {
             items(chapters, key = { "${it.seriesId}-${it.number}" }) { chapter ->
+                val isSelected = chapter.number in selectedNumbers
                 ChapterRowItem(
                     chapter = chapter,
                     isCurrent = continueChapter == chapter.number && hasProgress,
+                    selectionMode = selectionMode,
+                    selected = isSelected,
+                    onToggleSelect = {
+                        selectedNumbers = if (isSelected) selectedNumbers - chapter.number else selectedNumbers + chapter.number
+                    },
                     onClick = { onRead(chapter.number) },
                     onDownload = { onDownload(listOf(chapter.number)) },
                     onRemove = { onRemove(chapter.number) },
@@ -530,12 +581,24 @@ private fun SeriesBody(
                         selected = commentsController.sort,
                         onSelect = { sort -> scope.launch { commentsController.load(sort) } },
                     )
+                    val seriesMentionUsers = remember(commentsController.items, commentsController.expandedReplies) {
+                        buildSet {
+                            commentsController.items.forEach { c ->
+                                if (c.user.username.isNotBlank()) add(c.user.username)
+                                c.replies.forEach { r -> if (r.user.username.isNotBlank()) add(r.user.username) }
+                            }
+                            commentsController.expandedReplies.values.forEach { list ->
+                                list.forEach { r -> if (r.user.username.isNotBlank()) add(r.user.username) }
+                            }
+                        }.toList()
+                    }
                     CommentComposerBar(
                         signedIn = session != null,
                         text = commentText,
                         onTextChange = { commentText = it },
                         posting = commentsController.posting,
                         placeholder = "Discuss this series…",
+                        mentionCandidates = seriesMentionUsers,
                         onSubmit = { gifUrl, imageUrl ->
                             scope.launch {
                                 if (commentsController.post(commentText, parentId = null, gifUrl = gifUrl, imageUrl = imageUrl)) {
@@ -636,6 +699,82 @@ private fun SeriesBody(
             }
         }
     }
+
+    // Sticky bottom batch-action bar when multi-selecting chapters
+    if (selectionMode) {
+        val selectable = chapters.filter { !it.isPremium }.map { it.number }
+        val allPicked = selectable.isNotEmpty() && selectedNumbers.size >= selectable.size
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(AsuraSurface)
+                .border(1.dp, AsuraPurple.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            TextButton(
+                onClick = {
+                    selectedNumbers = if (allPicked) emptySet() else selectable.toSet()
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            ) {
+                Text(
+                    text = if (allPicked) "Clear (${selectedNumbers.size})" else "All (${selectedNumbers.size})",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AsuraAccent,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                val hasSelection = selectedNumbers.isNotEmpty()
+                IconButton(
+                    enabled = hasSelection,
+                    onClick = {
+                        onDownload(selectedNumbers.sorted())
+                        selectionMode = false
+                        selectedNumbers = emptySet()
+                    },
+                ) {
+                    Icon(Icons.Default.Download, contentDescription = "Download selected", tint = if (hasSelection) AsuraAccent else AsuraTextSubtle)
+                }
+                IconButton(
+                    enabled = hasSelection,
+                    onClick = {
+                        onBatchMarkRead(selectedNumbers, true)
+                        selectionMode = false
+                        selectedNumbers = emptySet()
+                    },
+                ) {
+                    Icon(Icons.Default.DoneAll, contentDescription = "Mark selected read", tint = if (hasSelection) Color.White else AsuraTextSubtle)
+                }
+                IconButton(
+                    enabled = hasSelection,
+                    onClick = {
+                        onBatchMarkRead(selectedNumbers, false)
+                        selectionMode = false
+                        selectedNumbers = emptySet()
+                    },
+                ) {
+                    Icon(Icons.Default.MarkEmailUnread, contentDescription = "Mark selected unread", tint = if (hasSelection) AsuraTextMuted else AsuraTextSubtle)
+                }
+                IconButton(
+                    enabled = hasSelection,
+                    onClick = {
+                        onBatchDeleteDownloads(selectedNumbers)
+                        selectionMode = false
+                        selectedNumbers = emptySet()
+                    },
+                ) {
+                    Icon(Icons.Default.DeleteOutline, contentDescription = "Delete selected downloads", tint = if (hasSelection) MaterialTheme.colorScheme.error else AsuraTextSubtle)
+                }
+            }
+        }
+    }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -645,12 +784,14 @@ private fun SeriesHeader(
     chapterCount: Int,
     downloadedCount: Int,
     continueChapter: Double?,
+    continuePercent: Int,
     hasProgress: Boolean,
     firstChapter: Double?,
     latestChapter: Double?,
     onRead: (Double) -> Unit,
     onToggleFollow: () -> Unit,
     onToggleAutoDownload: () -> Unit,
+    onSetStatus: (ReadingStatus) -> Unit,
     onCoverClick: () -> Unit,
     onRateClick: () -> Unit,
     onGenreClick: (String) -> Unit,
@@ -820,6 +961,7 @@ private fun SeriesHeader(
                         Text(
                             text = when {
                                 primaryTarget == null -> "No chapters"
+                                hasProgress && continuePercent in 1..99 -> "Ch. ${primaryTarget.chapterKey()} · $continuePercent%"
                                 hasProgress -> "Continue Ch. ${primaryTarget.chapterKey()}"
                                 else -> "First Chapter"
                             },
@@ -879,6 +1021,42 @@ private fun SeriesHeader(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(if (series.followed) "In Library" else "Add to Library", maxLines = 1)
+                    }
+
+                    if (series.followed) {
+                        var statusMenuOpen by remember { mutableStateOf(false) }
+                        val curStatus = ReadingStatus.fromKey(series.readingStatus)
+                        Box {
+                            OutlinedButton(
+                                onClick = { statusMenuOpen = true },
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            ) {
+                                Text(curStatus.label, fontSize = 12.sp, maxLines = 1)
+                                Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Change status", modifier = Modifier.size(16.dp))
+                            }
+                            DropdownMenu(
+                                expanded = statusMenuOpen,
+                                onDismissRequest = { statusMenuOpen = false },
+                                containerColor = AsuraSurface,
+                            ) {
+                                ReadingStatus.entries.forEach { st ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = st.label,
+                                                color = if (st == curStatus) AsuraAccent else Color.White,
+                                                fontWeight = if (st == curStatus) FontWeight.Bold else FontWeight.Normal,
+                                            )
+                                        },
+                                        onClick = {
+                                            statusMenuOpen = false
+                                            onSetStatus(st)
+                                        },
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     Box(modifier = Modifier.weight(1f)) {
@@ -1338,6 +1516,9 @@ private fun RateChip(value: Int, selected: Boolean, modifier: Modifier, onClick:
 private fun ChapterRowItem(
     chapter: ChapterRow,
     isCurrent: Boolean,
+    selectionMode: Boolean,
+    selected: Boolean,
+    onToggleSelect: () -> Unit,
     onClick: () -> Unit,
     onDownload: () -> Unit,
     onRemove: () -> Unit,
@@ -1367,14 +1548,32 @@ private fun ChapterRowItem(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp)
-            .background(if (isCurrent) AsuraPurple.copy(alpha = 0.14f) else AsuraSurface),
+            .background(
+                when {
+                    selected -> AsuraPurple.copy(alpha = 0.24f)
+                    isCurrent -> AsuraPurple.copy(alpha = 0.14f)
+                    else -> AsuraSurface
+                },
+            ),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .combinedClickable(
-                    onClick = onClick,
-                    onLongClick = { contextMenu = true },
+                    onClick = {
+                        if (selectionMode) {
+                            if (!chapter.isPremium) onToggleSelect()
+                        } else {
+                            onClick()
+                        }
+                    },
+                    onLongClick = {
+                        if (selectionMode) {
+                            if (!chapter.isPremium) onToggleSelect()
+                        } else {
+                            contextMenu = true
+                        }
+                    },
                 )
                 .padding(start = if (isCurrent) 0.dp else 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1385,6 +1584,16 @@ private fun ChapterRowItem(
                         .width(4.dp)
                         .height(34.dp)
                         .background(AsuraPurple, RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp)),
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+
+            if (selectionMode && !chapter.isPremium) {
+                Icon(
+                    imageVector = if (selected) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
+                    contentDescription = if (selected) "Selected" else "Not selected",
+                    tint = if (selected) AsuraPurple else AsuraTextSubtle,
+                    modifier = Modifier.size(20.dp),
                 )
                 Spacer(Modifier.width(8.dp))
             }
@@ -1406,6 +1615,18 @@ private fun ChapterRowItem(
                         fontWeight = if (chapter.isRead) FontWeight.Normal else FontWeight.SemiBold,
                         color = titleColor,
                     )
+                    if (chapter.readPercent in 1..99) {
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "${chapter.readPercent}% read",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AsuraAccent,
+                            modifier = Modifier
+                                .background(AsuraPurple.copy(alpha = 0.2f), RoundedCornerShape(4.dp))
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        )
+                    }
                     if (chapter.isPremium) {
                         Spacer(Modifier.width(6.dp))
                         Row(
@@ -1448,6 +1669,15 @@ private fun ChapterRowItem(
                         } else {
                             AsuraTextSubtle
                         },
+                    )
+                }
+                if (chapter.readPercent in 1..99) {
+                    Spacer(Modifier.height(5.dp))
+                    LinearProgressIndicator(
+                        progress = { (chapter.readPercent / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(0.7f).height(3.dp).clip(RoundedCornerShape(2.dp)),
+                        color = AsuraPurple,
+                        trackColor = AsuraOutline,
                     )
                 }
             }

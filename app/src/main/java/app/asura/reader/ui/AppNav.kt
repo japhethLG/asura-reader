@@ -57,6 +57,7 @@ import app.asura.reader.ui.account.AsuraAccountMenuDialog
 import app.asura.reader.ui.account.ForYouScreen
 import app.asura.reader.ui.account.HistoryScreen
 import app.asura.reader.ui.account.MessagesScreen
+import app.asura.reader.ui.account.NotificationsScreen
 import app.asura.reader.ui.account.ProfileScreen
 import app.asura.reader.ui.browse.BrowsePreset
 import app.asura.reader.ui.browse.BrowseScreen
@@ -75,7 +76,28 @@ import app.asura.reader.ui.theme.AsuraTextSubtle
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
-data class DeepLink(val seriesId: Long, val chapterNumber: Double? = null)
+data class DeepLink(
+    val seriesId: Long = 0L,
+    val seriesSlug: String? = null,
+    val chapterNumber: Double? = null,
+    val openRoute: String? = null,
+)
+
+/** Pure JVM-testable parser for asurascans.com series & chapter deep link URLs. */
+object AsuraUrlParser {
+    private val pattern = Regex(
+        """https?://(?:www\.)?asurascans\.com/(?:comics|series)/([^/?#]+)(?:/chapter/([0-9]+(?:\.[0-9]+)?))?""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    fun parse(url: String?): Pair<String, Double?>? {
+        if (url.isNullOrBlank()) return null
+        val match = pattern.find(url.trim()) ?: return null
+        val slug = match.groupValues[1].trim().takeIf { it.isNotBlank() } ?: return null
+        val chapter = match.groupValues.getOrNull(2)?.takeIf { it.isNotBlank() }?.toDoubleOrNull()
+        return slug to chapter
+    }
+}
 
 object DeepLinkBus {
     val pending = MutableStateFlow<DeepLink?>(null)
@@ -97,6 +119,7 @@ private object Routes {
     const val SETTINGS = "settings"
     const val LOGIN = "login"
     const val PROFILE = "profile/{username}"
+    const val NOTIFICATIONS = "notifications"
     const val MESSAGES = "messages"
     const val FOR_YOU = "for_you"
     const val HISTORY = "history"
@@ -146,10 +169,23 @@ fun AppNav() {
     LaunchedEffect(pendingDeepLink) {
         val link = pendingDeepLink ?: return@LaunchedEffect
         DeepLinkBus.consume()
-        if (link.chapterNumber != null) {
-            nav.navigate(Routes.reader(link.seriesId, link.chapterNumber))
-        } else {
-            nav.navigate(Routes.series(link.seriesId))
+        when {
+            link.openRoute == "messages" -> nav.navigate(Routes.MESSAGES)
+            link.openRoute == "notifications" -> nav.navigate(Routes.NOTIFICATIONS)
+            link.seriesId > 0L && link.chapterNumber != null ->
+                nav.navigate(Routes.reader(link.seriesId, link.chapterNumber))
+            link.seriesId > 0L -> nav.navigate(Routes.series(link.seriesId))
+            !link.seriesSlug.isNullOrBlank() && link.chapterNumber != null -> {
+                scope.launch {
+                    val resolved = Graph.repo.resolveSeriesBySlug(link.seriesSlug)
+                    if (resolved != null) {
+                        nav.navigate(Routes.reader(resolved.id, link.chapterNumber))
+                    } else {
+                        nav.navigate(Routes.series(0L, link.seriesSlug))
+                    }
+                }
+            }
+            !link.seriesSlug.isNullOrBlank() -> nav.navigate(Routes.series(0L, link.seriesSlug))
         }
     }
 
@@ -342,6 +378,17 @@ fun AppNav() {
                 )
             }
 
+            composable(Routes.NOTIFICATIONS) {
+                NotificationsScreen(
+                    onBack = { nav.popBackStack() },
+                    onOpenSeriesId = { id -> nav.navigate(Routes.series(id)) },
+                    onOpenSeriesSlug = { slug -> nav.navigate(Routes.series(0L, slug)) },
+                    onOpenChapter = { id, number -> nav.navigate(Routes.reader(id, number)) },
+                    onOpenMessages = { nav.navigate(Routes.MESSAGES) },
+                    onOpenProfile = { u -> nav.navigate(Routes.profile(u)) },
+                )
+            }
+
             composable(Routes.MESSAGES) {
                 MessagesScreen(
                     onBack = { nav.popBackStack() },
@@ -432,6 +479,7 @@ fun AppNav() {
             onDismiss = { showAccountMenu = false },
             onOpenLogin = { nav.navigate(Routes.LOGIN) },
             onOpenProfile = { username -> nav.navigate(Routes.profile(username)) },
+            onOpenNotifications = { nav.navigate(Routes.NOTIFICATIONS) },
             onOpenMessages = { nav.navigate(Routes.MESSAGES) },
             onOpenForYou = { nav.navigate(Routes.FOR_YOU) },
             onOpenHistory = { nav.navigate(Routes.HISTORY) },

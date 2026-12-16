@@ -33,8 +33,10 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MonetizationOn
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -105,6 +107,9 @@ fun AccountHeaderButton(
     hasUpdate: Boolean = false,
 ) {
     val account by Graph.accountPrefs.session.collectAsStateWithLifecycle()
+    val unreadNotifs by remember { Graph.repo.unreadLocalNotificationCount() }
+        .collectAsStateWithLifecycle(initialValue = 0)
+    val showDot = hasUpdate || unreadNotifs > 0
     IconButton(onClick = onClick) {
         Box(contentAlignment = Alignment.Center) {
             if (account != null && account!!.avatarUrl.isNotBlank()) {
@@ -141,13 +146,13 @@ fun AccountHeaderButton(
                     modifier = Modifier.size(26.dp),
                 )
             }
-            if (hasUpdate) {
+            if (showDot) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .size(8.dp)
                         .clip(CircleShape)
-                        .background(AsuraGold),
+                        .background(if (hasUpdate) AsuraGold else AsuraAccent),
                 )
             }
         }
@@ -164,6 +169,7 @@ fun AsuraAccountMenuDialog(
     onDismiss: () -> Unit,
     onOpenLogin: () -> Unit,
     onOpenProfile: (String) -> Unit,
+    onOpenNotifications: () -> Unit = {},
     onOpenMessages: () -> Unit,
     onOpenForYou: () -> Unit,
     onOpenHistory: () -> Unit,
@@ -172,6 +178,8 @@ fun AsuraAccountMenuDialog(
 ) {
     val account by Graph.accountPrefs.session.collectAsStateWithLifecycle()
     val appSettings by Graph.appPrefs.settings.collectAsStateWithLifecycle()
+    val unreadLocalNotifs by remember { Graph.repo.unreadLocalNotificationCount() }
+        .collectAsStateWithLifecycle(initialValue = 0)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var unreadMessages by remember { mutableIntStateOf(0) }
@@ -391,6 +399,17 @@ fun AsuraAccountMenuDialog(
                     )
 
                     AccountMenuItemRow(
+                        icon = Icons.Default.Notifications,
+                        title = "Notifications",
+                        subtitle = "Chapters, downloads, replies & alerts",
+                        badgeCount = unreadLocalNotifs,
+                        onClick = {
+                            onDismiss()
+                            onOpenNotifications()
+                        },
+                    )
+
+                    AccountMenuItemRow(
                         icon = Icons.Outlined.ChatBubbleOutline,
                         title = "Messages",
                         subtitle = "Friends and direct messages",
@@ -416,6 +435,15 @@ fun AsuraAccountMenuDialog(
                         onClick = {
                             onDismiss()
                             onOpenHistory()
+                        },
+                    )
+
+                    AccountMenuItemRow(
+                        icon = Icons.Default.VisibilityOff,
+                        title = if (appSettings.incognitoMode) "Incognito Reading: ON" else "Incognito Reading",
+                        subtitle = if (appSettings.incognitoMode) "History saving is paused" else "Pause saving reading history",
+                        onClick = {
+                            Graph.appPrefs.update { it.copy(incognitoMode = !it.incognitoMode) }
                         },
                     )
 

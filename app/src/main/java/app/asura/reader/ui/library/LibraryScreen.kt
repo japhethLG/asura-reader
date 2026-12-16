@@ -40,6 +40,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -62,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.asura.reader.data.local.LibraryItem
+import app.asura.reader.data.local.ReadingStatus
 import app.asura.reader.data.remote.chapterKey
 import app.asura.reader.ui.common.Cover
 import app.asura.reader.ui.common.EmptyState
@@ -87,7 +89,7 @@ fun LibraryScreen(
     val viewModel: LibraryViewModel = appViewModel { LibraryViewModel() }
     val rawItems by viewModel.items.collectAsStateWithLifecycle()
     val recent by viewModel.recentReading.collectAsStateWithLifecycle()
-    val visible = remember(rawItems, viewModel.query, viewModel.sort, viewModel.filter) {
+    val visible = remember(rawItems, viewModel.query, viewModel.sort, viewModel.filter, viewModel.statusFilter) {
         viewModel.applyFilterAndSort(rawItems)
     }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -207,6 +209,55 @@ fun LibraryScreen(
                                         )
                                     }
 
+                                    // Reading status filter bar (All / Reading / Plan to Read / On Hold / Completed / Dropped)
+                                    Row(
+                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        val allStatusSelected = viewModel.statusFilter == null
+                                        FilterChip(
+                                            selected = allStatusSelected,
+                                            onClick = { viewModel.selectStatusFilter(null) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = AsuraPurple,
+                                                selectedLabelColor = Color.White,
+                                                containerColor = AsuraSurface,
+                                                labelColor = AsuraTextMuted,
+                                            ),
+                                            border = FilterChipDefaults.filterChipBorder(
+                                                enabled = true,
+                                                selected = allStatusSelected,
+                                                borderColor = AsuraOutline,
+                                            ),
+                                            label = { Text("All Statuses", fontSize = 11.5.sp) },
+                                        )
+                                        ReadingStatus.entries.forEach { st ->
+                                            val selected = viewModel.statusFilter == st
+                                            val count = rawItems.count { it.series.readingStatus == st.key }
+                                            FilterChip(
+                                                selected = selected,
+                                                onClick = { viewModel.selectStatusFilter(if (selected) null else st) },
+                                                colors = FilterChipDefaults.filterChipColors(
+                                                    selectedContainerColor = AsuraPurple,
+                                                    selectedLabelColor = Color.White,
+                                                    containerColor = AsuraSurface,
+                                                    labelColor = AsuraTextMuted,
+                                                ),
+                                                border = FilterChipDefaults.filterChipBorder(
+                                                    enabled = true,
+                                                    selected = selected,
+                                                    borderColor = AsuraOutline,
+                                                ),
+                                                label = {
+                                                    Text(
+                                                        text = if (count > 0) "${st.label} ($count)" else st.label,
+                                                        fontSize = 11.5.sp,
+                                                    )
+                                                },
+                                            )
+                                        }
+                                    }
+
                                     Row(
                                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -319,13 +370,23 @@ private fun ContinueReadingCard(
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(4.dp))
+            val pctSuffix = if (item.readPercent in 1..99) " · ${item.readPercent}%" else ""
             Text(
-                text = item.readChapter?.let { "Ch. ${it.chapterKey()} / ${item.series.chapterCount}" }
+                text = item.readChapter?.let { "Ch. ${it.chapterKey()} / ${item.series.chapterCount}$pctSuffix" }
                     ?: "${item.series.chapterCount} chapters",
                 style = MaterialTheme.typography.labelSmall,
                 color = AsuraAccent,
                 maxLines = 1,
             )
+            if (item.readPercent in 1..100) {
+                Spacer(Modifier.height(5.dp))
+                LinearProgressIndicator(
+                    progress = { (item.readPercent / 100f).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
+                    color = AsuraPurple,
+                    trackColor = AsuraOutline,
+                )
+            }
         }
         Spacer(Modifier.width(6.dp))
         Box(
@@ -349,10 +410,12 @@ private fun ContinueReadingCard(
 @Composable
 private fun LibraryCard(item: LibraryItem, onClick: () -> Unit) {
     val readChapter = item.readChapter
+    val pctText = if (item.readPercent in 1..99) " · ${item.readPercent}%" else ""
     val subtitle = when {
-        readChapter != null -> "Ch. ${readChapter.chapterKey()} / ${item.series.chapterCount}"
+        readChapter != null -> "Ch. ${readChapter.chapterKey()}$pctText / ${item.series.chapterCount}"
         else -> "${item.series.chapterCount} chapters"
     }
+    val statusEnum = ReadingStatus.fromKey(item.series.readingStatus)
 
     Column(
         modifier = Modifier
@@ -437,6 +500,18 @@ private fun LibraryCard(item: LibraryItem, onClick: () -> Unit) {
                     }
                 }
             }
+
+            if (item.readPercent in 1..99) {
+                LinearProgressIndicator(
+                    progress = { (item.readPercent / 100f).coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .align(Alignment.BottomCenter),
+                    color = AsuraPurple,
+                    trackColor = Color.Black.copy(alpha = 0.45f),
+                )
+            }
         }
 
         Spacer(Modifier.height(6.dp))
@@ -449,7 +524,7 @@ private fun LibraryCard(item: LibraryItem, onClick: () -> Unit) {
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            text = subtitle,
+            text = if (statusEnum != ReadingStatus.Reading) "${statusEnum.label} · $subtitle" else subtitle,
             style = MaterialTheme.typography.labelSmall,
             color = AsuraTextSubtle,
             maxLines = 1,

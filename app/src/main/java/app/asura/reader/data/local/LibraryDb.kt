@@ -29,7 +29,8 @@ class LibraryDb(context: Context) : SQLiteOpenHelper(context, NAME, null, VERSIO
                 popularity_rank INTEGER NOT NULL DEFAULT 0,
                 bookmark_count INTEGER NOT NULL DEFAULT 0,
                 banner TEXT NOT NULL DEFAULT '',
-                auto_download INTEGER NOT NULL DEFAULT 0
+                auto_download INTEGER NOT NULL DEFAULT 0,
+                reading_status TEXT NOT NULL DEFAULT 'reading'
             )
             """.trimIndent(),
         )
@@ -51,6 +52,8 @@ class LibraryDb(context: Context) : SQLiteOpenHelper(context, NAME, null, VERSIO
                 early_access_until TEXT,
                 is_read INTEGER NOT NULL DEFAULT 0,
                 read_at INTEGER,
+                read_percent INTEGER NOT NULL DEFAULT 0,
+                scroll_offset INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (series_id, number)
             )
             """.trimIndent(),
@@ -62,7 +65,37 @@ class LibraryDb(context: Context) : SQLiteOpenHelper(context, NAME, null, VERSIO
                 series_id INTEGER PRIMARY KEY,
                 chapter REAL NOT NULL,
                 page INTEGER NOT NULL DEFAULT 0,
+                percent INTEGER NOT NULL DEFAULT 0,
                 updated_at INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent(),
+        )
+        createV5Tables(db)
+    }
+
+    private fun createV5Tables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS notifications (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL,
+                series_id INTEGER NOT NULL DEFAULT 0,
+                series_slug TEXT NOT NULL DEFAULT '',
+                chapter_number REAL,
+                username TEXT NOT NULL DEFAULT '',
+                is_read INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications(created_at DESC)")
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS search_history (
+                query TEXT PRIMARY KEY,
+                updated_at INTEGER NOT NULL
             )
             """.trimIndent(),
         )
@@ -83,10 +116,17 @@ class LibraryDb(context: Context) : SQLiteOpenHelper(context, NAME, null, VERSIO
         if (oldVersion < 4) {
             db.execSQL("ALTER TABLE series ADD COLUMN auto_download INTEGER NOT NULL DEFAULT 0")
         }
+        if (oldVersion < 5) {
+            db.execSQL("ALTER TABLE series ADD COLUMN reading_status TEXT NOT NULL DEFAULT 'reading'")
+            db.execSQL("ALTER TABLE chapters ADD COLUMN read_percent INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE chapters ADD COLUMN scroll_offset INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE progress ADD COLUMN percent INTEGER NOT NULL DEFAULT 0")
+            createV5Tables(db)
+        }
     }
 
     companion object {
         private const val NAME = "asura-library.db"
-        private const val VERSION = 4
+        private const val VERSION = 5
     }
 }

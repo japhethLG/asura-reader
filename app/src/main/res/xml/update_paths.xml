@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Downloaded updates (Updates.kt), shared read-only with the system package installer. -->
+<!-- Downloaded updates & shared reader panels, shared read-only via FileProvider. -->
 <paths>
     <cache-path name="updates" path="updates/" />
+    <cache-path name="online_panels" path="online/" />
+    <cache-path name="shared_panels" path="shared_panels/" />
+    <files-path name="downloaded_panels" path="chapters/" />
 </paths>

@@ -14,6 +14,9 @@ import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 /** One-shot navigation intent when opening Browse from Home or a Series page. */
@@ -52,6 +55,9 @@ class BrowseViewModel : ViewModel() {
     }
 
     private val repo = Graph.repo
+
+    val recentSearches: StateFlow<List<String>> = repo.searchHistory()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     var filter by mutableStateOf(BrowseFilter())
         private set
@@ -118,7 +124,27 @@ class BrowseViewModel : ViewModel() {
         searchJob = viewModelScope.launch {
             delay(if (value.isBlank()) 0L else 320L)
             reload()
+            if (value.trim().length >= 2) {
+                delay(900L)
+                if (filter.query.trim() == value.trim()) repo.recordSearch(value)
+            }
         }
+    }
+
+    fun submitSearch() {
+        val q = filter.query.trim()
+        if (q.length >= 2) {
+            viewModelScope.launch { repo.recordSearch(q) }
+        }
+        reload()
+    }
+
+    fun deleteRecentSearch(query: String) {
+        viewModelScope.launch { repo.deleteSearch(query) }
+    }
+
+    fun clearRecentSearches() {
+        viewModelScope.launch { repo.clearSearchHistory() }
     }
 
     fun selectSort(option: Sort) {

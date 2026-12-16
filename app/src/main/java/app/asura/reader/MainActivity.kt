@@ -16,6 +16,7 @@ import androidx.core.content.ContextCompat
 import app.asura.reader.data.update.UpdatePrefs
 import app.asura.reader.data.work.AppNotifications
 import app.asura.reader.ui.AppNav
+import app.asura.reader.ui.AsuraUrlParser
 import app.asura.reader.ui.DeepLink
 import app.asura.reader.ui.DeepLinkBus
 import app.asura.reader.ui.reader.ReaderKeyHandler
@@ -49,17 +50,36 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
-        val seriesId = intent.getLongExtra(AppNotifications.EXTRA_SERIES_ID, -1L)
-        if (seriesId <= 0L) return
-        val chapter = if (intent.hasExtra(AppNotifications.EXTRA_CHAPTER_NUMBER)) {
-            intent.getDoubleExtra(AppNotifications.EXTRA_CHAPTER_NUMBER, Double.NaN)
-                .takeIf { !it.isNaN() }
-        } else {
-            null
+
+        val route = intent.getStringExtra(AppNotifications.EXTRA_OPEN_ROUTE)
+        if (!route.isNullOrBlank()) {
+            intent.removeExtra(AppNotifications.EXTRA_OPEN_ROUTE)
+            DeepLinkBus.emit(DeepLink(openRoute = route))
+            return
         }
-        intent.removeExtra(AppNotifications.EXTRA_SERIES_ID)
-        intent.removeExtra(AppNotifications.EXTRA_CHAPTER_NUMBER)
-        DeepLinkBus.emit(DeepLink(seriesId = seriesId, chapterNumber = chapter))
+
+        val seriesId = intent.getLongExtra(AppNotifications.EXTRA_SERIES_ID, -1L)
+        if (seriesId > 0L) {
+            val chapter = if (intent.hasExtra(AppNotifications.EXTRA_CHAPTER_NUMBER)) {
+                intent.getDoubleExtra(AppNotifications.EXTRA_CHAPTER_NUMBER, Double.NaN)
+                    .takeIf { !it.isNaN() }
+            } else {
+                null
+            }
+            intent.removeExtra(AppNotifications.EXTRA_SERIES_ID)
+            intent.removeExtra(AppNotifications.EXTRA_CHAPTER_NUMBER)
+            DeepLinkBus.emit(DeepLink(seriesId = seriesId, chapterNumber = chapter))
+            return
+        }
+
+        if (intent.action == Intent.ACTION_VIEW) {
+            val url = intent.data?.toString()
+            val parsed = AsuraUrlParser.parse(url)
+            if (parsed != null) {
+                intent.data = null
+                DeepLinkBus.emit(DeepLink(seriesSlug = parsed.first, chapterNumber = parsed.second))
+            }
+        }
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {

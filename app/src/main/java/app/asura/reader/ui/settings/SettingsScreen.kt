@@ -71,6 +71,8 @@ import app.asura.reader.BuildConfig
 import app.asura.reader.data.Graph
 import app.asura.reader.data.local.AccountSession
 import app.asura.reader.data.local.AppPrefs
+import app.asura.reader.data.local.BackupManager
+import app.asura.reader.data.local.ReadingMode
 import app.asura.reader.data.local.ReadingWidth
 import app.asura.reader.data.work.AppNotifications
 import app.asura.reader.data.work.ChapterChecker
@@ -118,6 +120,47 @@ fun SettingsScreen(
     var claimingTokenNow by remember { mutableStateOf(false) }
     var downloadBytes by remember { mutableLongStateOf(0L) }
     var cacheBytes by remember { mutableLongStateOf(0L) }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val payload = BackupManager.exportJson(Graph.store, Graph.appPrefs, Graph.readerPrefs)
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(payload.toByteArray(Charsets.UTF_8))
+                    } ?: error("Could not write backup file")
+                }
+            }
+            snackbarHostState.showSnackbar(
+                if (result.isSuccess) "Backup exported successfully." else "Backup failed: ${result.exceptionOrNull()?.message}",
+            )
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                        ?: error("Could not read backup file")
+                    BackupManager.importJson(raw, Graph.store, Graph.appPrefs, Graph.readerPrefs)
+                }
+            }
+            result.onSuccess { sum ->
+                snackbarHostState.showSnackbar(
+                    "Restored ${sum.seriesRestored} series, ${sum.chaptersRestored} chapter states, ${sum.progressRestored} progress entries.",
+                )
+            }.onFailure { err ->
+                snackbarHostState.showSnackbar("Restore failed: ${err.message ?: "invalid backup"}")
+            }
+        }
+    }
     var notifPermissionGranted by remember { mutableStateOf(AppNotifications.hasPermission(context)) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -559,12 +602,37 @@ fun SettingsScreen(
                                 Graph.appPrefs.update { it.copy(notifyDailyToken = v) }
                             },
                         )
+                        SwitchSetting(
+                            title = "Direct messages & friend requests",
+                            subtitle = "Notify when new Asura DMs or incoming friend requests arrive",
+                            checked = appSettings.notifySocialAlerts,
+                            onCheckedChange = { v ->
+                                Graph.appPrefs.update { it.copy(notifySocialAlerts = v) }
+                            },
+                        )
                     }
                 }
 
-                // 4. Reader Defaults
+                // 4. Reader Defaults & Privacy
                 item(key = "reader-defaults") {
-                    SettingsCard(title = "Reader Defaults") {
+                    SettingsCard(title = "Reader & Privacy") {
+                        SwitchSetting(
+                            title = "Incognito reading mode",
+                            subtitle = "Pause saving local and cloud reading history while enabled",
+                            checked = appSettings.incognitoMode,
+                            onCheckedChange = { v ->
+                                Graph.appPrefs.update { it.copy(incognitoMode = v) }
+                            },
+                        )
+                        HorizontalDivider(color = AsuraOutline, modifier = Modifier.padding(vertical = 6.dp))
+                        Text("Reading Mode", style = MaterialTheme.typography.labelMedium, color = AsuraTextMuted)
+                        Spacer(Modifier.height(6.dp))
+                        AsuraSegmentedTabs(
+                            options = ReadingMode.entries.map { it to it.label },
+                            selected = readerSettings.readingMode,
+                            onSelect = { m -> Graph.readerPrefs.update { it.copy(readingMode = m) } },
+                        )
+                        Spacer(Modifier.height(10.dp))
                         Text("Reading Width", style = MaterialTheme.typography.labelMedium, color = AsuraTextMuted)
                         Spacer(Modifier.height(6.dp))
                         AsuraSegmentedTabs(
@@ -581,6 +649,18 @@ fun SettingsScreen(
                             onSelect = { g -> Graph.readerPrefs.update { it.copy(pageGapDp = g) } },
                         )
                         Spacer(Modifier.height(8.dp))
+                        SwitchSetting(
+                            title = "Show chapter % read badge",
+                            subtitle = "Display live read percentage pill while reading",
+                            checked = readerSettings.showPercentBadge,
+                            onCheckedChange = { v -> Graph.readerPrefs.update { it.copy(showPercentBadge = v) } },
+                        )
+                        SwitchSetting(
+                            title = "Preload next chapter panels",
+                            subtitle = "Silently warm the first 5 panels of the next chapter past 70%",
+                            checked = readerSettings.preloadNextChapter,
+                            onCheckedChange = { v -> Graph.readerPrefs.update { it.copy(preloadNextChapter = v) } },
+                        )
                         SwitchSetting(
                             title = "Volume-key scrolling",
                             subtitle = "Scroll pages using hardware volume buttons",
@@ -602,9 +682,9 @@ fun SettingsScreen(
                     }
                 }
 
-                // 5. Storage & App Updates
+                // 5. Smart Storage, Auto-Cleanup & Backup
                 item(key = "storage-about") {
-                    SettingsCard(title = "Storage & App") {
+                    SettingsCard(title = "Storage, Cleanup & Backup") {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -634,7 +714,78 @@ fun SettingsScreen(
                             }
                         }
 
-                        HorizontalDivider(color = AsuraOutline, modifier = Modifier.padding(vertical = 8.dp))
+                        Spacer(Modifier.height(6.dp))
+                        SwitchSetting(
+                            title = "Auto-delete read downloads",
+                            subtitle = "Automatically remove downloaded chapters after finishing them",
+                            checked = appSettings.autoDeleteAfterRead,
+                            onCheckedChange = { v ->
+                                Graph.appPrefs.update { it.copy(autoDeleteAfterRead = v) }
+                            },
+                        )
+
+                        if (appSettings.autoDeleteAfterRead) {
+                            Spacer(Modifier.height(4.dp))
+                            Text("Keep latest downloaded chapters", style = MaterialTheme.typography.labelMedium, color = AsuraTextMuted)
+                            Spacer(Modifier.height(6.dp))
+                            AsuraSegmentedTabs(
+                                options = AppPrefs.KEEP_LAST_OPTIONS.map { n -> n to if (n == 0) "None" else "$n" },
+                                selected = appSettings.keepLastDownloaded,
+                                onSelect = { n -> Graph.appPrefs.update { it.copy(keepLastDownloaded = n) } },
+                            )
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+                        Text("Reader cache limit", style = MaterialTheme.typography.labelMedium, color = AsuraTextMuted)
+                        Spacer(Modifier.height(6.dp))
+                        AsuraSegmentedTabs(
+                            options = AppPrefs.CACHE_CAP_OPTIONS_MB.map { mb ->
+                                mb to if (mb >= 1024) "${mb / 1024} GB" else "$mb MB"
+                            },
+                            selected = appSettings.onlineCacheCapMb,
+                            onSelect = { mb ->
+                                Graph.appPrefs.update { it.copy(onlineCacheCapMb = mb) }
+                                scope.launch(Dispatchers.IO) {
+                                    Graph.repo.enforceOnlineCacheCap()
+                                    withContext(Dispatchers.Main) { reloadStorage() }
+                                }
+                            },
+                        )
+
+                        HorizontalDivider(color = AsuraOutline, modifier = Modifier.padding(vertical = 10.dp))
+
+                        Text("Offline Backup & Restore", style = MaterialTheme.typography.labelMedium, color = AsuraTextMuted)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Save or restore your library, reading statuses, chapter progress, and settings as a JSON file.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AsuraTextSubtle,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(Date())
+                                    exportBackupLauncher.launch("asura-reader-backup-$stamp.json")
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(8.dp),
+                            ) {
+                                Text("Export JSON", fontSize = 12.sp)
+                            }
+                            OutlinedButton(
+                                onClick = { importBackupLauncher.launch(arrayOf("application/json", "text/*", "*/*")) },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(8.dp),
+                            ) {
+                                Text("Restore JSON", fontSize = 12.sp)
+                            }
+                        }
+
+                        HorizontalDivider(color = AsuraOutline, modifier = Modifier.padding(vertical = 10.dp))
 
                         Row(
                             modifier = Modifier
