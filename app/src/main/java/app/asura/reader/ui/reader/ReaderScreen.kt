@@ -226,11 +226,6 @@ fun ReaderScreen(
     val latestSpeed by rememberUpdatedState(settings.autoScrollSpeed)
     val latestSmart by rememberUpdatedState(settings.smartAutoScroll)
     val latestSmartConfig by rememberUpdatedState(settings.smartScroll)
-    val latestPaused by rememberUpdatedState(autoScrollPaused)
-    val latestHeld by rememberUpdatedState(autoScrollHeld)
-    val latestChromeVisible by rememberUpdatedState(chromeVisible)
-    val latestSmartSheetOpen by rememberUpdatedState(showSmartScrollSheet)
-    val latestAutoScrolling by rememberUpdatedState(autoScrolling)
 
     LaunchedEffect(reportToast) {
         if (reportToast != null) {
@@ -295,9 +290,9 @@ fun ReaderScreen(
         derivedStateOf { (scrollFractionState.value * 100f).toInt().coerceIn(0, 100) }
     }
 
-    val activelyAutoScrolling = autoScrolling &&
+    // Keep native high refresh rate locked while auto-scroll is running (don't churn display mode on brief thumb Hold).
+    val highRefreshRateActive = autoScrolling &&
         !autoScrollPaused &&
-        !autoScrollHeld &&
         !chromeVisible &&
         !showSmartScrollSheet &&
         !isPagedMode
@@ -311,11 +306,11 @@ fun ReaderScreen(
     }
 
     // Lock highest native display refresh rate while actively auto-scrolling so LTPO displays don't drop to 30Hz/60Hz.
-    DisposableEffect(context, view, activelyAutoScrolling) {
+    DisposableEffect(context, view, highRefreshRateActive) {
         val activity = context.findActivity()
         val window = activity?.window
         val prevModeId = window?.attributes?.preferredDisplayModeId ?: 0
-        if (activelyAutoScrolling) {
+        if (highRefreshRateActive) {
             if (Build.VERSION.SDK_INT >= 35) {
                 runCatching { view.requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_HIGH }
             }
@@ -345,7 +340,7 @@ fun ReaderScreen(
             }
         }
         onDispose {
-            if (activelyAutoScrolling) {
+            if (highRefreshRateActive) {
                 if (Build.VERSION.SDK_INT >= 35) {
                     runCatching { view.requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT }
                 }
@@ -445,12 +440,12 @@ fun ReaderScreen(
             return@LaunchedEffect
         }
         if (isPagedMode) {
-            while (latestAutoScrolling) {
-                while (latestAutoScrolling && (latestPaused || latestHeld || latestChromeVisible || latestSmartSheetOpen)) {
-                    if (latestHeld) autoScrollZone = ScrollPaceZone.Hold
+            while (autoScrolling) {
+                while (autoScrolling && (autoScrollPaused || autoScrollHeld || chromeVisible || showSmartScrollSheet)) {
+                    if (autoScrollHeld) autoScrollZone = ScrollPaceZone.Hold
                     delay(60L)
                 }
-                if (!latestAutoScrolling) break
+                if (!autoScrolling) break
                 val pageIdx = pagerState.currentPage
                 val curPages = latestPages
                 if (pageIdx >= curPages.size) {
@@ -478,9 +473,9 @@ fun ReaderScreen(
                     null
                 }
                 var elapsedMs = 0L
-                while (latestAutoScrolling && pagerState.currentPage == pageIdx) {
-                    if (latestPaused || latestHeld || latestChromeVisible || latestSmartSheetOpen) {
-                        if (latestHeld) autoScrollZone = ScrollPaceZone.Hold
+                while (autoScrolling && pagerState.currentPage == pageIdx) {
+                    if (autoScrollPaused || autoScrollHeld || chromeVisible || showSmartScrollSheet) {
+                        if (autoScrollHeld) autoScrollZone = ScrollPaceZone.Hold
                         delay(60L)
                         continue
                     }
@@ -506,10 +501,15 @@ fun ReaderScreen(
                     delay(100L)
                     elapsedMs += 100L
                 }
-                if (latestAutoScrolling && pagerState.currentPage == pageIdx &&
-                    !latestPaused && !latestHeld && !latestChromeVisible && !latestSmartSheetOpen
+                if (autoScrolling && pagerState.currentPage == pageIdx &&
+                    !autoScrollPaused && !autoScrollHeld && !chromeVisible && !showSmartScrollSheet
                 ) {
-                    pagerState.animateScrollToPage(pageIdx + 1)
+                    try {
+                        pagerState.animateScrollToPage(pageIdx + 1)
+                    } catch (_: CancellationException) {
+                        currentCoroutineContext().ensureActive()
+                        delay(80L)
+                    }
                 }
             }
         } else {
@@ -521,9 +521,11 @@ fun ReaderScreen(
             var prevSmart = latestSmart
             var prevConfig = latestSmartConfig
 
-            while (latestAutoScrolling) {
-                if (latestPaused || latestHeld || latestChromeVisible || latestSmartSheetOpen) {
-                    if (latestHeld && autoScrollZone != ScrollPaceZone.Hold) {
+            while (autoScrolling) {
+                // Read MutableState directly (not rememberUpdatedState) so pause/hold/user-scroll changes are seen immediately,
+                // and wait for any active user drag/fling to finish before acquiring MutatorMutex.
+                if (autoScrollPaused || autoScrollHeld || chromeVisible || showSmartScrollSheet || listState.isScrollInProgress) {
+                    if (autoScrollHeld && autoScrollZone != ScrollPaceZone.Hold) {
                         autoScrollZone = ScrollPaceZone.Hold
                     }
                     delay(48L)
@@ -534,7 +536,7 @@ fun ReaderScreen(
                     // while subPixelOffset drives GPU translationY for buttery native 90/120/144Hz sub-pixel motion.
                     listState.scroll(MutatePriority.Default) {
                         var prevFrameNanos = 0L
-                        while (latestAutoScrolling && !latestPaused && !latestHeld && !latestChromeVisible && !latestSmartSheetOpen) {
+                        while (autoScrolling && !autoScrollPaused && !autoScrollHeld && !chromeVisible && !showSmartScrollSheet) {
                             val nowNanos = withFrameNanos { it }
                             val dtSec = if (prevFrameNanos == 0L) {
                                 0f
@@ -626,6 +628,8 @@ fun ReaderScreen(
                 } catch (_: CancellationException) {
                     currentCoroutineContext().ensureActive()
                     subPixelOffset = 0f
+                    // Always yield when interrupted by a user drag/fling so we never spin against MutatorMutex.
+                    delay(80L)
                 }
             }
             subPixelOffset = 0f
@@ -776,10 +780,10 @@ fun ReaderScreen(
 
     // Immediately auto-hide reader overlay (and pause auto-scroll) on any user scroll in the manga panel
     // (ignores programmatic scrolls such as the bottom progress scrubber or restore).
-    val autoHideOnScroll = remember {
+    val autoHideOnScroll = remember(number) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && kotlin.math.abs(available.y) > 4f) {
+                if (source == NestedScrollSource.UserInput && kotlin.math.abs(available.y) > 0.5f) {
                     if (chromeVisible) chromeVisible = false
                     if (autoScrolling && !autoScrollPaused) autoScrollPaused = true
                     subPixelOffset = 0f
@@ -837,8 +841,8 @@ fun ReaderScreen(
                             awaitEachGesture {
                                 awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                                 try {
-                                    if (latestAutoScrolling && !latestPaused && !latestChromeVisible &&
-                                        !latestSmartSheetOpen && latestSmartConfig.holdToPause
+                                    if (autoScrolling && !autoScrollPaused && !chromeVisible &&
+                                        !showSmartScrollSheet && latestSmartConfig.holdToPause
                                     ) {
                                         autoScrollHeld = true
                                     }
@@ -879,7 +883,7 @@ fun ReaderScreen(
                         },
                         onLongPressPage = { idx, file -> panelMenuTarget = idx to file },
                         onRetryPage = { viewModel.retryPage(it) },
-                        suppressLongPress = { latestAutoScrolling && !latestPaused && latestSmartConfig.holdToPause },
+                        suppressLongPress = { autoScrolling && !autoScrollPaused && latestSmartConfig.holdToPause },
                         endOfChapterSlot = {
                             EndOfChapterFooter(
                                 seriesTitle = viewModel.seriesTitle,
@@ -916,7 +920,7 @@ fun ReaderScreen(
                                         }
                                     },
                                     onLongPress = {
-                                        if (latestAutoScrolling && !latestPaused && latestSmartConfig.holdToPause) return@detectTapGestures
+                                        if (autoScrolling && !autoScrollPaused && latestSmartConfig.holdToPause) return@detectTapGestures
                                         val visIdx = listState.firstVisibleItemIndex.coerceIn(0, strips.lastIndex.coerceAtLeast(0))
                                         val strip = strips.getOrNull(visIdx)
                                         val file = strip?.file
@@ -980,7 +984,7 @@ fun ReaderScreen(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .preferredFrameRate(
-                                    if (activelyAutoScrolling) FrameRateCategory.High else FrameRateCategory.Default,
+                                    if (highRefreshRateActive) FrameRateCategory.High else FrameRateCategory.Default,
                                 )
                                 .nestedScroll(autoHideOnScroll)
                                 .graphicsLayer {
