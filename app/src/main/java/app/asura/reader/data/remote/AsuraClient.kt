@@ -226,7 +226,7 @@ class AsuraClient(
         val recommended = props.array("recommendedSeries").orEmpty()
             .mapNotNull { it.asObject()?.toSummary() }
 
-        return ChapterDetail(
+        val ssrDetail = ChapterDetail(
             id = props.number("chapterId").toLong(),
             number = props.number("chapterNumber"),
             pages = pages,
@@ -236,6 +236,49 @@ class AsuraClient(
             unlockTime = props.string("unlockTime").takeIf { it.isNotBlank() },
             recommended = recommended,
         )
+
+        // CDN-cached SSR HTML marks early-access chapters as locked for everyone; when signed in,
+        // verify personal access (token-unlocked or Asura+ Premium) via the live JSON API just like LockedChapter.js.
+        if ((ssrDetail.locked || ssrDetail.pages.isEmpty()) && !tokenProvider().isNullOrBlank()) {
+            val apiDetail = runCatching {
+                chapterAccess(
+                    slug = slug,
+                    number = number,
+                    bypassCache = true,
+                    useDownloadPool = useDownloadPool,
+                )
+            }.getOrNull()
+            if (apiDetail != null && !apiDetail.locked && apiDetail.pages.isNotEmpty()) {
+                return ssrDetail.copy(
+                    id = apiDetail.id.takeIf { it > 0L } ?: ssrDetail.id,
+                    number = apiDetail.number.takeIf { it > 0.0 } ?: ssrDetail.number,
+                    pages = apiDetail.pages,
+                    chapters = apiDetail.chapters.ifEmpty { ssrDetail.chapters },
+                    locked = false,
+                    chapterTitle = apiDetail.chapterTitle ?: ssrDetail.chapterTitle,
+                    unlockTime = null,
+                )
+            }
+        }
+        return ssrDetail
+    }
+
+    /**
+     * Queries `GET /api/series/{slug}/chapters/{number}` with the user's Bearer token to check
+     * whether a locked chapter is unlocked (via tokens or Asura+ Premium) and fetch its pages.
+     */
+    fun chapterAccess(
+        slug: String,
+        number: Double,
+        bypassCache: Boolean = true,
+        useDownloadPool: Boolean = false,
+    ): ChapterDetail {
+        val qs = if (bypassCache) "?unlock_check=${System.currentTimeMillis()}" else ""
+        val raw = get(
+            url = "$base/api/series/$slug/chapters/${number.chapterKey()}$qs",
+            client = if (useDownloadPool) downloadHttp else http,
+        )
+        return parseChapterAccessJson(raw, fallbackNumber = number)
     }
 
     // Images --------------------------------------------------------------------------
@@ -962,6 +1005,21 @@ class AsuraClient(
     fun claimDailyToken(): Pair<Boolean, Int?> =
         parseDailyTokenClaimResult(authedMutation("POST", "$base/api/tokens/claim", "{}"))
 
+    /**
+     * Spends tokens to permanently unlock an early-access chapter via `POST /api/tokens/spend`
+     * with `{"chapter_id": chapterId, "cost": cost}` (website cost is 5 tokens).
+     * Returns the optional updated balance if included in the response payload.
+     */
+    fun spendTokensToUnlock(chapterId: Long, cost: Int = CHAPTER_UNLOCK_TOKEN_COST): Int? {
+        if (chapterId <= 0L) throw IOException("Chapter ID is unavailable for token unlock.")
+        val body = buildJsonObject {
+            put("chapter_id", chapterId)
+            put("cost", cost)
+        }.toString()
+        val raw = authedMutation("POST", "$base/api/tokens/spend", body)
+        return parseTokenSpendResult(raw)
+    }
+
     // Plumbing ------------------------------------------------------------------------
 
     private fun authedMutation(method: String, url: String, jsonBody: String?): String {
@@ -1448,6 +1506,8 @@ class AsuraClient(
             return d.bool("claimed_today")
         }
 
+        const val CHAPTER_UNLOCK_TOKEN_COST = 5
+
         fun parseDailyTokenClaimResult(rawJson: String): Pair<Boolean, Int?> {
             val root = companionJson.parseToJsonElement(rawJson).jsonObject
             val d = root.obj("data") ?: root
@@ -1455,6 +1515,55 @@ class AsuraClient(
             val newBal = (d["new_balance"] as? JsonPrimitive)?.intOrNull
                 ?: (d["balance"] as? JsonPrimitive)?.intOrNull
             return claimed to newBal
+        }
+
+        fun parseTokenSpendResult(rawJson: String): Int? {
+            if (rawJson.isBlank()) return null
+            val root = runCatching { companionJson.parseToJsonElement(rawJson).jsonObject }.getOrNull() ?: return null
+            val err = root.string("error")
+            if (err.isNotBlank()) throw IOException(err)
+            val d = root.obj("data") ?: root
+            return (d["new_balance"] as? JsonPrimitive)?.intOrNull
+                ?: (d["balance"] as? JsonPrimitive)?.intOrNull
+        }
+
+        /** Parses `GET /api/series/{slug}/chapters/{number}` JSON payload (used by website LockedChapter.js). */
+        fun parseChapterAccessJson(rawJson: String, fallbackNumber: Double = 0.0): ChapterDetail {
+            val root = companionJson.parseToJsonElement(rawJson).jsonObject
+            val data = root.obj("data") ?: root
+            val isLocked = data.bool("is_locked") || data.bool("isLocked")
+            val ch = data.obj("chapter")
+            val pages = ch?.array("pages").orEmpty().mapNotNull { el ->
+                val p = el as? JsonObject ?: return@mapNotNull null
+                val url = p.string("url").ifBlank { p.string("image_url") }
+                if (url.isBlank()) {
+                    null
+                } else {
+                    PageRef(
+                        url = url,
+                        width = p.number("width").toInt(),
+                        height = p.number("height").toInt(),
+                    )
+                }
+            }
+            val chapterList = (data.array("chapter_list") ?: data.array("chapterList")).orEmpty()
+                .mapNotNull { (it as? JsonObject)?.let(::parseChapterRef) }
+                .sortedByDescending { it.number }
+            val chNum = ch?.number("number")?.takeIf { it > 0.0 } ?: fallbackNumber
+            val chId = ch?.number("id")?.toLong() ?: data.number("chapter_id").toLong()
+            val chTitle = ch?.string("title")?.takeIf { it.isNotBlank() }
+            val unlockTime = data.string("unlock_time").ifBlank {
+                ch?.string("early_access_until").orEmpty()
+            }.takeIf { it.isNotBlank() }
+            return ChapterDetail(
+                id = chId,
+                number = chNum,
+                pages = pages,
+                chapters = chapterList,
+                locked = isLocked,
+                chapterTitle = chTitle,
+                unlockTime = unlockTime,
+            )
         }
     }
 }

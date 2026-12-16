@@ -207,6 +207,7 @@ fun ReaderScreen(
     val scope = rememberCoroutineScope()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val appSettings by Graph.appPrefs.settings.collectAsStateWithLifecycle()
+    val accountSession by Graph.accountPrefs.session.collectAsStateWithLifecycle()
     val preparing by viewModel.preparing.collectAsStateWithLifecycle()
 
     var chromeVisible by remember { mutableStateOf(true) }
@@ -720,10 +721,23 @@ fun ReaderScreen(
         }
     }
 
+    LaunchedEffect(viewModel.unlockNotice) {
+        val msg = viewModel.unlockNotice ?: return@LaunchedEffect
+        reportToast = msg
+        viewModel.consumeUnlockNotice()
+    }
+
+    // Re-check chapter access automatically if user signs in while viewing a locked chapter.
+    LaunchedEffect(accountSession?.userId) {
+        if (viewModel.locked && accountSession != null) {
+            viewModel.load(bypassCache = true)
+        }
+    }
+
     // Trigger automatic daily token claim naturally after the user opens and reads a chapter
     // (runs after markChapterRead / POST /api/views/chapter registers real reading activity).
-    LaunchedEffect(viewModel.loading, viewModel.chapterId) {
-        if (!viewModel.loading && viewModel.error == null && viewModel.chapterId > 0L) {
+    LaunchedEffect(viewModel.loading, viewModel.locked, viewModel.chapterId) {
+        if (!viewModel.loading && !viewModel.locked && viewModel.error == null && viewModel.chapterId > 0L) {
             delay(4_000)
             val result = app.asura.reader.data.work.DailyTokenClaimer.claimIfEligible(
                 context = context,
@@ -858,6 +872,36 @@ fun ReaderScreen(
                 CircularProgressIndicator(color = AsuraPurple)
             }
 
+            viewModel.locked -> {
+                val todayUtc = app.asura.reader.data.work.DailyTokenPolicy.utcDayKey()
+                val canClaimDaily = accountSession != null &&
+                    !accountSession!!.hasPremium &&
+                    accountSession!!.emailVerified &&
+                    appSettings.lastTokenClaimUtcDay != todayUtc
+                LockedChapterScreen(
+                    seriesTitle = viewModel.seriesTitle,
+                    seriesCover = viewModel.seriesCover,
+                    chapterNumber = number,
+                    chapterTitle = viewModel.chapterTitle,
+                    unlockTimeIso = viewModel.unlockTime,
+                    signedIn = accountSession != null,
+                    tokenBalance = viewModel.tokenBalance,
+                    loadingBalance = viewModel.loadingBalance,
+                    unlocking = viewModel.unlocking,
+                    claimingDailyToken = viewModel.claimingDailyToken,
+                    canClaimDailyToken = canClaimDaily,
+                    unlockError = viewModel.unlockError,
+                    previousChapter = viewModel.previous,
+                    onUnlockWithTokens = viewModel::unlockWithTokens,
+                    onClaimDailyToken = { viewModel.claimDailyToken(context) },
+                    onRefreshBalance = viewModel::refreshTokenBalance,
+                    onRetryAccess = { viewModel.load(bypassCache = true) },
+                    onSignIn = onOpenLogin,
+                    onPrevChapter = { viewModel.previous?.let { onNavigate(it.number) } },
+                    onBack = onBack,
+                )
+            }
+
             viewModel.error != null -> ReaderError(
                 message = viewModel.error ?: "",
                 onBack = onBack,
@@ -929,7 +973,7 @@ fun ReaderScreen(
                                 autoAdvanceEnabled = settings.autoNextChapter && !autoNextCancelled,
                                 onCancelAutoAdvance = { autoNextCancelled = true },
                                 onPrev = { viewModel.previous?.let { onNavigate(it.number) } },
-                                onNext = { viewModel.next?.let { if (!it.isPremium) onNavigate(it.number) } },
+                                onNext = { viewModel.next?.let { onNavigate(it.number) } },
                                 onSeries = onBack,
                                 onOpenComments = { showCommentsSheet = true },
                                 onOpenRecommended = onOpenSeries,
@@ -1065,7 +1109,7 @@ fun ReaderScreen(
                                     autoAdvanceEnabled = settings.autoNextChapter && !autoNextCancelled,
                                     onCancelAutoAdvance = { autoNextCancelled = true },
                                     onPrev = { viewModel.previous?.let { onNavigate(it.number) } },
-                                    onNext = { viewModel.next?.let { if (!it.isPremium) onNavigate(it.number) } },
+                                    onNext = { viewModel.next?.let { onNavigate(it.number) } },
                                     onSeries = onBack,
                                     onOpenComments = { showCommentsSheet = true },
                                     onOpenRecommended = onOpenSeries,
@@ -1548,7 +1592,7 @@ fun ReaderScreen(
                                 }
 
                                 val next = viewModel.next
-                                val canGoNext = next != null && !next.isPremium
+                                val canGoNext = next != null
                                 Row(
                                     modifier = Modifier
                                         .height(44.dp)
@@ -1559,6 +1603,14 @@ fun ReaderScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
+                                    if (next?.isPremium == true) {
+                                        Icon(
+                                            imageVector = Icons.Default.Lock,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
                                     Text(
                                         text = "Next",
                                         color = if (canGoNext) Color.White else Color.White.copy(alpha = 0.5f),
@@ -1587,7 +1639,7 @@ fun ReaderScreen(
             onDismiss = { showChapterPicker = false },
             onSelect = { ch ->
                 showChapterPicker = false
-                if (!ch.isPremium && ch.number != number) {
+                if (ch.number != number) {
                     onNavigate(ch.number)
                 }
             },
@@ -1838,26 +1890,38 @@ private fun EndOfChapterFooter(
                         .clip(RoundedCornerShape(10.dp))
                         .background(AsuraHiatus.copy(alpha = 0.14f))
                         .border(1.dp, AsuraHiatus.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                        .clickable(onClick = onNext)
                         .padding(14.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Default.Lock,
-                            contentDescription = null,
-                            tint = AsuraHiatus,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Default.Lock,
+                                contentDescription = null,
+                                tint = AsuraHiatus,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (countdown != null) {
+                                    "${next.number.chapterLabel()} unlocks in $countdown"
+                                } else {
+                                    "${next.number.chapterLabel()} is in Early Access"
+                                },
+                                color = AsuraHiatus,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp,
+                            )
+                        }
                         Text(
-                            text = if (countdown != null) {
-                                "${next.number.chapterLabel()} unlocks in $countdown"
-                            } else {
-                                "${next.number.chapterLabel()} is in Early Access"
-                            },
-                            color = AsuraHiatus,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp,
+                            text = "Tap to unlock with 5 tokens",
+                            color = AsuraAccent,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
                         )
                     }
                 }
@@ -2011,7 +2075,7 @@ private fun ChapterPickerSheet(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
                             .background(if (current) AsuraPurple.copy(alpha = 0.22f) else Color.Transparent)
-                            .clickable(enabled = !chapter.isPremium) { onSelect(chapter) }
+                            .clickable { onSelect(chapter) }
                             .padding(horizontal = 10.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {

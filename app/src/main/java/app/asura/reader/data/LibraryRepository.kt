@@ -67,6 +67,10 @@ data class ReaderContent(
     val chapters: List<ChapterRow>,
     val offline: Boolean,
     val recommended: List<SeriesSummary> = emptyList(),
+    val locked: Boolean = false,
+    val chapterId: Long = 0L,
+    val chapterTitle: String? = null,
+    val unlockTime: String? = null,
 )
 
 data class SyncSummary(
@@ -312,6 +316,8 @@ class LibraryRepository(
         val refresh = accountPrefs.current?.refreshToken
         api.logout(refresh)
         accountPrefs.clear()
+        store.clearUnlockedChapters()
+        chapterDetailCache.clear()
     }
 
     suspend fun markChapterRead(seriesId: Long, number: Double, read: Boolean = true) =
@@ -828,14 +834,18 @@ class LibraryRepository(
      * Reads a chapter. Downloaded chapters come back as local files; otherwise the page
      * URLs are returned and the caller caches them through [cachePages] before rendering.
      */
-    suspend fun reader(seriesId: Long, number: Double): ReaderContent =
+    suspend fun reader(
+        seriesId: Long,
+        number: Double,
+        bypassCache: Boolean = false,
+    ): ReaderContent =
         withContext(Dispatchers.IO) {
             val row = store.series(seriesId)
             val chapter = store.chapter(seriesId, number)
             val chapters = store.chapters(seriesId)
 
             val localDir = chapter?.localDir
-            if (chapter?.pagesJson != null && localDir != null) {
+            if (!bypassCache && chapter?.pagesJson != null && localDir != null) {
                 val stored = PageCodec.decode(chapter.pagesJson)
                 val pages = stored.mapIndexed { index, page ->
                     ReaderPage(
@@ -846,14 +856,38 @@ class LibraryRepository(
                     )
                 }
                 if (pages.isNotEmpty() && pages.all { it.file?.exists() == true }) {
-                    return@withContext ReaderContent(pages, chapters, offline = true)
+                    return@withContext ReaderContent(
+                        pages = pages,
+                        chapters = chapters,
+                        offline = true,
+                        chapterId = chapter.chapterId,
+                        chapterTitle = chapter.title,
+                    )
                 }
             }
 
             val slug = row?.slug ?: error("Series $seriesId is not in the library")
+            if (bypassCache) chapterDetailCache.remove(chapterCacheKey(slug, number))
             val detail = fetchChapterDetailCached(slug, number)
-            if (detail.locked) error("This chapter is still locked behind early access.")
+            val resolvedChapterId = detail.id.takeIf { it > 0L } ?: (chapter?.chapterId ?: 0L)
+            val resolvedTitle = detail.chapterTitle ?: chapter?.title
+            if (detail.locked) {
+                return@withContext ReaderContent(
+                    pages = emptyList(),
+                    chapters = chapters,
+                    offline = false,
+                    recommended = detail.recommended,
+                    locked = true,
+                    chapterId = resolvedChapterId,
+                    chapterTitle = resolvedTitle,
+                    unlockTime = detail.unlockTime ?: chapter?.earlyAccessUntil,
+                )
+            }
             if (detail.pages.isEmpty()) error("This chapter has no pages.")
+
+            if (chapter?.isPremium == true) {
+                store.markChapterUnlocked(seriesId, number)
+            }
 
             ReaderContent(
                 pages = detail.pages.map { page ->
@@ -864,11 +898,74 @@ class LibraryRepository(
                         height = page.height,
                     )
                 },
-                chapters = chapters,
+                chapters = store.chapters(seriesId).ifEmpty { chapters },
                 offline = false,
                 recommended = detail.recommended,
+                locked = false,
+                chapterId = resolvedChapterId,
+                chapterTitle = resolvedTitle,
             )
         }
+
+    /** Fetches current token balance from `/api/tokens/balance`, caching it locally. */
+    suspend fun fetchTokenBalance(): Int? = withContext(Dispatchers.IO) {
+        if (accountPrefs.current == null) return@withContext null
+        val live = runCatching { api.tokenBalance().first }.getOrNull()
+        if (live != null) {
+            appPrefs.update { it.copy(lastKnownTokenBalance = live) }
+            return@withContext live
+        }
+        appPrefs.current.lastKnownTokenBalance.takeIf { it >= 0 }
+    }
+
+    /**
+     * Spends [cost] tokens (default 5) via `POST /api/tokens/spend`, marks the chapter unlocked
+     * locally, refreshes token balance, and immediately fetches the unlocked chapter pages.
+     */
+    suspend fun unlockChapterWithTokens(
+        seriesId: Long,
+        number: Double,
+        chapterId: Long,
+        cost: Int = AsuraClient.CHAPTER_UNLOCK_TOKEN_COST,
+    ): Pair<ReaderContent, Int?> = withContext(Dispatchers.IO) {
+        if (accountPrefs.current == null) error("Sign in to unlock chapters with tokens.")
+        val row = store.series(seriesId) ?: error("Series not found.")
+        val resolvedId = chapterId.takeIf { it > 0L }
+            ?: store.chapter(seriesId, number)?.chapterId?.takeIf { it > 0L }
+            ?: api.chapter(row.slug, number).id.takeIf { it > 0L }
+            ?: error("Could not resolve chapter ID for token unlock.")
+
+        val spendBalance = api.spendTokensToUnlock(resolvedId, cost)
+        val updatedBalance = runCatching { api.tokenBalance().first }.getOrNull()
+            ?: spendBalance
+            ?: appPrefs.current.lastKnownTokenBalance.takeIf { it >= 0 }?.let { (it - cost).coerceAtLeast(0) }
+        if (updatedBalance != null) {
+            appPrefs.update { it.copy(lastKnownTokenBalance = updatedBalance) }
+        }
+
+        store.markChapterUnlocked(seriesId, number)
+        chapterDetailCache.remove(chapterCacheKey(row.slug, number))
+
+        // Fetch freshly unlocked pages via `/api/series/{slug}/chapters/{number}?unlock_check=...`
+        val content = reader(seriesId, number, bypassCache = true)
+        if (content.locked || content.pages.isEmpty()) {
+            val apiDetail = api.chapterAccess(row.slug, number, bypassCache = true)
+            if (!apiDetail.locked && apiDetail.pages.isNotEmpty()) {
+                val unlocked = ReaderContent(
+                    pages = apiDetail.pages.map { p -> ReaderPage(null, p.url, p.width, p.height) },
+                    chapters = store.chapters(seriesId),
+                    offline = false,
+                    recommended = content.recommended,
+                    locked = false,
+                    chapterId = apiDetail.id.takeIf { it > 0L } ?: resolvedId,
+                    chapterTitle = apiDetail.chapterTitle ?: content.chapterTitle,
+                )
+                return@withContext unlocked to updatedBalance
+            }
+            error("Chapter was unlocked, but pages aren't ready yet. Tap Retry.")
+        }
+        content to updatedBalance
+    }
 
     /** Returns the online cache folder for a chapter (creating it on demand). */
     fun onlineCacheDir(seriesId: Long, number: Double): File =

@@ -1,18 +1,23 @@
 package app.asura.reader.ui.reader
 
+import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.asura.reader.data.Graph
+import app.asura.reader.data.ReaderContent
 import app.asura.reader.data.ReaderPage
 import app.asura.reader.data.local.ChapterRow
 import app.asura.reader.data.local.ReaderSettings
 import app.asura.reader.data.reader.Tiles
+import app.asura.reader.data.remote.AsuraClient
 import app.asura.reader.data.remote.CommentTarget
 import app.asura.reader.data.remote.SeriesSummary
 import app.asura.reader.data.remote.chapterKey
+import app.asura.reader.data.work.DailyTokenClaimer
+import app.asura.reader.data.work.DailyTokenTrigger
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -93,6 +98,22 @@ class ReaderViewModel(
         private set
     var error by mutableStateOf<String?>(null)
         private set
+    var locked by mutableStateOf(false)
+        private set
+    var unlockTime by mutableStateOf<String?>(null)
+        private set
+    var tokenBalance by mutableStateOf<Int?>(null)
+        private set
+    var loadingBalance by mutableStateOf(false)
+        private set
+    var unlocking by mutableStateOf(false)
+        private set
+    var claimingDailyToken by mutableStateOf(false)
+        private set
+    var unlockError by mutableStateOf<String?>(null)
+        private set
+    var unlockNotice by mutableStateOf<String?>(null)
+        private set
 
     /** Where the reader should start, in display pixels from the top of the chapter. */
     var initialOffset by mutableStateOf(0)
@@ -117,11 +138,14 @@ class ReaderViewModel(
         load()
     }
 
-    fun load() {
+    fun load(bypassCache: Boolean = false) {
         streamJob?.cancel()
         viewModelScope.launch {
             loading = true
             error = null
+            locked = false
+            unlockTime = null
+            unlockError = null
             preloadedNext = false
 
             val (seriesRow, localChapter) = withContext(Dispatchers.IO) {
@@ -142,47 +166,22 @@ class ReaderViewModel(
                 }
             }
 
-            runCatching { repo.reader(seriesId, number) }
+            runCatching { repo.reader(seriesId, number, bypassCache = bypassCache) }
                 .onSuccess { content ->
-                    chapters = content.chapters
-                    recommended = content.recommended
-                    offline = content.offline
-
-                    val saved = withContext(Dispatchers.IO) { store.progress(seriesId) }
-                    initialOffset = when {
-                        saved != null && saved.first == number -> saved.second.coerceAtLeast(0)
-                        (localChapter?.scrollOffset ?: 0) > 0 && (localChapter?.readPercent ?: 0) < 95 ->
-                            localChapter?.scrollOffset ?: 0
-                        else -> 0
+                    if (content.chapterId > 0L) chapterId = content.chapterId
+                    if (!content.chapterTitle.isNullOrBlank()) chapterTitle = content.chapterTitle
+                    if (content.locked) {
+                        chapters = content.chapters
+                        recommended = content.recommended
+                        offline = false
+                        pages = emptyList()
+                        locked = true
+                        unlockTime = content.unlockTime
+                        loading = false
+                        refreshTokenBalance()
+                    } else {
+                        applyUnlockedContent(content, localChapter)
                     }
-
-                    // Populate initial slots immediately using offline/cached files where available,
-                    // so already-cached pages render on frame 0 and uncached panels stream in as
-                    // each one resolves (first panel shown immediately!).
-                    val initialSlots = withContext(Dispatchers.IO) {
-                        content.pages.mapIndexed { index, page ->
-                            val existing = page.file ?: repo.cachedPageFile(seriesId, number, index)
-                            val size = if (existing != null && (page.width <= 0 || page.height <= 0)) {
-                                Tiles.dimensions(existing)
-                            } else {
-                                null
-                            }
-                            ReaderPageFile(
-                                file = existing,
-                                url = page.url,
-                                width = page.width.takeIf { it > 0 } ?: size?.first ?: 0,
-                                height = page.height.takeIf { it > 0 } ?: size?.second ?: 0,
-                            )
-                        }
-                    }
-                    pages = initialSlots
-                    loading = false
-
-                    // Mark this chapter as read as soon as it opens successfully.
-                    repo.markChapterRead(seriesId, number, read = true)
-
-                    // Stream remaining remote panels concurrently (3 workers, prioritized top-down).
-                    startProgressiveStream(content.pages, initialSlots)
                 }
                 .onFailure {
                     preparingState.value = null
@@ -190,6 +189,124 @@ class ReaderViewModel(
                     loading = false
                 }
         }
+    }
+
+    private suspend fun applyUnlockedContent(content: ReaderContent, localChapter: ChapterRow?) {
+        locked = false
+        unlockTime = null
+        unlockError = null
+        chapters = content.chapters
+        recommended = content.recommended
+        offline = content.offline
+        if (content.chapterId > 0L) chapterId = content.chapterId
+        if (!content.chapterTitle.isNullOrBlank()) chapterTitle = content.chapterTitle
+
+        val saved = withContext(Dispatchers.IO) { store.progress(seriesId) }
+        initialOffset = when {
+            saved != null && saved.first == number -> saved.second.coerceAtLeast(0)
+            (localChapter?.scrollOffset ?: 0) > 0 && (localChapter?.readPercent ?: 0) < 95 ->
+                localChapter?.scrollOffset ?: 0
+            else -> 0
+        }
+
+        // Populate initial slots immediately using offline/cached files where available,
+        // so already-cached pages render on frame 0 and uncached panels stream in as
+        // each one resolves (first panel shown immediately!).
+        val initialSlots = withContext(Dispatchers.IO) {
+            content.pages.mapIndexed { index, page ->
+                val existing = page.file ?: repo.cachedPageFile(seriesId, number, index)
+                val size = if (existing != null && (page.width <= 0 || page.height <= 0)) {
+                    Tiles.dimensions(existing)
+                } else {
+                    null
+                }
+                ReaderPageFile(
+                    file = existing,
+                    url = page.url,
+                    width = page.width.takeIf { it > 0 } ?: size?.first ?: 0,
+                    height = page.height.takeIf { it > 0 } ?: size?.second ?: 0,
+                )
+            }
+        }
+        pages = initialSlots
+        loading = false
+
+        // Mark this chapter as read as soon as it opens successfully.
+        repo.markChapterRead(seriesId, number, read = true)
+
+        // Stream remaining remote panels concurrently (3 workers, prioritized top-down).
+        startProgressiveStream(content.pages, initialSlots)
+    }
+
+    fun refreshTokenBalance() {
+        if (Graph.accountPrefs.current == null) {
+            tokenBalance = null
+            loadingBalance = false
+            return
+        }
+        viewModelScope.launch {
+            loadingBalance = true
+            tokenBalance = repo.fetchTokenBalance()
+            loadingBalance = false
+        }
+    }
+
+    fun unlockWithTokens() {
+        if (unlocking) return
+        viewModelScope.launch {
+            unlocking = true
+            unlockError = null
+            unlockNotice = null
+            runCatching {
+                repo.unlockChapterWithTokens(
+                    seriesId = seriesId,
+                    number = number,
+                    chapterId = chapterId,
+                    cost = AsuraClient.CHAPTER_UNLOCK_TOKEN_COST,
+                )
+            }.onSuccess { (content, newBal) ->
+                if (newBal != null) tokenBalance = newBal
+                unlocking = false
+                unlockNotice = "Unlocked with ${AsuraClient.CHAPTER_UNLOCK_TOKEN_COST} tokens!"
+                val localChapter = withContext(Dispatchers.IO) { store.chapter(seriesId, number) }
+                applyUnlockedContent(content, localChapter)
+            }.onFailure { err ->
+                unlocking = false
+                unlockError = err.message ?: "Failed to unlock chapter."
+            }
+        }
+    }
+
+    fun claimDailyToken(context: Context) {
+        if (claimingDailyToken) return
+        viewModelScope.launch {
+            claimingDailyToken = true
+            unlockError = null
+            val res = runCatching {
+                DailyTokenClaimer.claimIfEligible(
+                    context = context,
+                    trigger = DailyTokenTrigger.MANUAL,
+                    notifyIfClaimed = false,
+                )
+            }.getOrNull()
+            claimingDailyToken = false
+            if (res != null) {
+                tokenBalance = res.balance
+                if (res.justClaimed) {
+                    unlockNotice = "Claimed +1 free daily token! Balance: ${res.balance}"
+                } else if (!res.error.isNullOrBlank()) {
+                    unlockError = res.error
+                } else if (res.claimedToday) {
+                    unlockNotice = "Today's free token is already claimed (${res.balance} tokens)."
+                }
+            } else {
+                refreshTokenBalance()
+            }
+        }
+    }
+
+    fun consumeUnlockNotice() {
+        unlockNotice = null
     }
 
     private fun startProgressiveStream(

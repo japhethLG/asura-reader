@@ -488,4 +488,53 @@ class HomeAndReaderFeaturesTest {
             segs,
         )
     }
+
+    @Test
+    fun parsesChapterAccessJsonAndTokenSpendResponses() {
+        val unlockedJson = """
+            {
+              "data": {
+                "is_locked": false,
+                "chapter": {
+                  "id": 98765,
+                  "number": 123,
+                  "title": "The Awakening",
+                  "pages": [
+                    {"url": "https://cdn.asurascans.com/p1.webp", "width": 800, "height": 1800},
+                    {"url": "https://cdn.asurascans.com/p2.webp", "width": 800, "height": 1600}
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+        val unlocked = AsuraClient.parseChapterAccessJson(unlockedJson, fallbackNumber = 123.0)
+        assertFalse(unlocked.locked)
+        assertEquals(98765L, unlocked.id)
+        assertEquals(123.0, unlocked.number, 0.001)
+        assertEquals("The Awakening", unlocked.chapterTitle)
+        assertEquals(2, unlocked.pages.size)
+        assertEquals("https://cdn.asurascans.com/p1.webp", unlocked.pages[0].url)
+
+        val lockedJson = """
+            {
+              "data": {
+                "is_locked": true,
+                "unlock_time": "2026-12-17T06:00:00Z",
+                "chapter": {"id": 98766, "number": 124, "pages": []}
+              }
+            }
+        """.trimIndent()
+        val locked = AsuraClient.parseChapterAccessJson(lockedJson, fallbackNumber = 124.0)
+        assertTrue(locked.locked)
+        assertEquals(98766L, locked.id)
+        assertEquals("2026-12-17T06:00:00Z", locked.unlockTime)
+        assertTrue(locked.pages.isEmpty())
+
+        assertEquals(7, AsuraClient.parseTokenSpendResult("""{"data":{"new_balance":7}}"""))
+        assertNull(AsuraClient.parseTokenSpendResult("""{"success":true}"""))
+        val err = runCatching {
+            AsuraClient.parseTokenSpendResult("""{"error":"Insufficient tokens"}""")
+        }.exceptionOrNull()
+        assertEquals("Insufficient tokens", err?.message)
+    }
 }

@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import app.asura.reader.data.remote.SeriesDetail
+import app.asura.reader.data.remote.chapterKey
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 
@@ -132,11 +133,37 @@ data class DownloadedSeries(
 class LibraryStore(context: Context) {
 
     private val helper = LibraryDb(context)
+    private val unlockedPrefs = context.getSharedPreferences("unlocked_chapters", Context.MODE_PRIVATE)
 
     val changes = MutableStateFlow(0L)
 
     private val read: SQLiteDatabase get() = helper.readableDatabase
     private val write: SQLiteDatabase get() = helper.writableDatabase
+
+    private fun unlockedKey(seriesId: Long, number: Double): String = "$seriesId:${number.chapterKey()}"
+
+    private fun readUnlockedKeys(): Set<String> =
+        unlockedPrefs.getStringSet("keys", emptySet()) ?: emptySet()
+
+    fun markChapterUnlocked(seriesId: Long, number: Double) {
+        val next = readUnlockedKeys().toMutableSet().apply { add(unlockedKey(seriesId, number)) }
+        unlockedPrefs.edit().putStringSet("keys", next.toList().takeLast(500).toSet()).apply()
+        val values = ContentValues().apply {
+            put("is_premium", 0)
+            putNull("early_access_until")
+        }
+        val updated = write.update(
+            "chapters",
+            values,
+            "series_id = ? AND number = ?",
+            arrayOf(seriesId.toString(), number.toString()),
+        )
+        if (updated > 0) bump()
+    }
+
+    fun clearUnlockedChapters() {
+        unlockedPrefs.edit().remove("keys").apply()
+    }
 
     private fun bump() {
         changes.update { it + 1 }
@@ -197,12 +224,15 @@ class LibraryStore(context: Context) {
             put("reading_status", existing?.readingStatus ?: ReadingStatus.Reading.key)
         }
 
+        val unlockedKeys = readUnlockedKeys()
         write.beginTransaction()
         try {
             write.insertWithOnConflict("series", null, seriesValues, SQLiteDatabase.CONFLICT_REPLACE)
 
             detail.chapters.forEach { chapter ->
                 val previous = chapter(detail.id, chapter.number)
+                val unlockedLocally = unlockedKey(detail.id, chapter.number) in unlockedKeys
+                val effectivePremium = chapter.isPremium && !unlockedLocally
                 val chapterValues = ContentValues().apply {
                     put("series_id", detail.id)
                     put("number", chapter.number)
@@ -210,13 +240,13 @@ class LibraryStore(context: Context) {
                     put("title", chapter.title)
                     put("published_at", chapter.publishedAt)
                     put("page_count", maxOf(chapter.pageCount, previous?.pageCount ?: 0))
-                    put("is_premium", if (chapter.isPremium) 1 else 0)
+                    put("is_premium", if (effectivePremium) 1 else 0)
                     put("state", previous?.state ?: ChapterState.NONE)
                     put("progress", previous?.progress ?: 0)
                     put("local_dir", previous?.localDir)
                     put("pages_json", previous?.pagesJson)
                     put("downloaded_at", previous?.downloadedAt)
-                    put("early_access_until", chapter.earlyAccessUntil)
+                    put("early_access_until", if (effectivePremium) chapter.earlyAccessUntil else null)
                     put("is_read", if (previous?.isRead == true) 1 else 0)
                     put("read_at", previous?.readAt)
                     put("read_percent", previous?.readPercent ?: 0)
