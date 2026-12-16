@@ -92,4 +92,30 @@ class UpdatesTest {
             Updates.sha256Hex(f),
         )
     }
+
+    @Test
+    fun `encode round-trips ReleaseInfo and cachedApk verifies size and sha256`() {
+        val cacheDir = kotlin.io.path.createTempDirectory("updates-cache").toFile()
+        try {
+            val updatesDir = File(cacheDir, "updates").apply { mkdirs() }
+            val apk = File(updatesDir, "AsuraReader-25.apk").apply { writeText("abc") }
+            val release = ReleaseInfo(
+                versionCode = 25,
+                versionName = "0.25",
+                size = 3L,
+                sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                apk = "AsuraReader.apk",
+                notes = listOf("Background OTA download"),
+            )
+
+            assertEquals(release, Updates.parse(Updates.encode(release)))
+            assertEquals(apk, Updates.cachedApk(cacheDir, release))
+
+            // Tampering invalidates the cache
+            apk.writeText("xyz")
+            assertNull(Updates.cachedApk(cacheDir, release))
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
 }

@@ -47,6 +47,7 @@ import kotlinx.coroutines.launch
 fun UpdateBanner(
     info: ReleaseInfo,
     downloadProgress: Float?,
+    readyToInstall: Boolean = false,
     onUpdate: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
@@ -79,7 +80,8 @@ fun UpdateBanner(
                         overflow = TextOverflow.Ellipsis,
                     )
                     val subtitle = when {
-                        downloadProgress != null -> "Downloading update… ${(downloadProgress * 100).toInt()}%"
+                        downloadProgress != null -> "Downloading in background… ${(downloadProgress * 100).toInt()}%"
+                        readyToInstall -> "Downloaded & verified · Tap Install"
                         info.notes.isNotEmpty() -> info.notes.first()
                         else -> "Tap Update to install"
                     }
@@ -95,7 +97,13 @@ fun UpdateBanner(
                     onClick = onUpdate,
                     enabled = downloadProgress == null,
                 ) {
-                    Text(if (downloadProgress == null) "Update" else "Downloading")
+                    Text(
+                        when {
+                            downloadProgress != null -> "Downloading"
+                            readyToInstall -> "Install"
+                            else -> "Update"
+                        },
+                    )
                 }
                 IconButton(
                     onClick = onDismiss,
@@ -127,6 +135,7 @@ fun UpdateBanner(
 fun UpdatesDialog(
     currentOffer: ReleaseInfo?,
     downloadProgress: Float?,
+    readyToInstall: Boolean = false,
     onOfferFound: (ReleaseInfo) -> Unit,
     onInstall: (ReleaseInfo) -> Unit,
     onDismiss: () -> Unit,
@@ -193,7 +202,7 @@ fun UpdatesDialog(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             Text(
-                                text = "Downloading… ${(downloadProgress * 100).toInt()}%",
+                                text = "Downloading in background… ${(downloadProgress * 100).toInt()}% (safe to switch apps)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -202,7 +211,7 @@ fun UpdatesDialog(
                                 onClick = { onInstall(info) },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Update to ${info.versionName}")
+                                Text(if (readyToInstall) "Install ${info.versionName}" else "Update to ${info.versionName}")
                             }
                         }
                     }

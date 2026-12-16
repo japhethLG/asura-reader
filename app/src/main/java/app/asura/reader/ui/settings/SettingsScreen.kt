@@ -29,12 +29,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -49,6 +51,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -66,6 +69,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.asura.reader.BuildConfig
 import app.asura.reader.data.Graph
@@ -75,6 +81,7 @@ import app.asura.reader.data.local.BackupManager
 import app.asura.reader.data.local.ReadingMode
 import app.asura.reader.data.local.ReadingWidth
 import app.asura.reader.data.work.AppNotifications
+import app.asura.reader.data.work.BackgroundHealth
 import app.asura.reader.data.work.ChapterChecker
 import app.asura.reader.data.work.DailyTokenClaimer
 import app.asura.reader.data.work.DailyTokenPolicy
@@ -82,6 +89,7 @@ import app.asura.reader.data.work.DailyTokenTrigger
 import app.asura.reader.ui.common.AsuraSegmentedTabs
 import app.asura.reader.ui.common.ScreenScaffold
 import app.asura.reader.ui.theme.AsuraAccent
+import app.asura.reader.ui.theme.AsuraCompleted
 import app.asura.reader.ui.theme.AsuraGold
 import app.asura.reader.ui.theme.AsuraHiatus
 import app.asura.reader.ui.theme.AsuraOutline
@@ -162,11 +170,25 @@ fun SettingsScreen(
         }
     }
     var notifPermissionGranted by remember { mutableStateOf(AppNotifications.hasPermission(context)) }
+    var bgHealth by remember { mutableStateOf(BackgroundHealth.check(context)) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                bgHealth = BackgroundHealth.check(context)
+                notifPermissionGranted = bgHealth.notificationsAllowed
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        notifPermissionGranted = granted || AppNotifications.hasPermission(context)
+        bgHealth = BackgroundHealth.check(context)
+        notifPermissionGranted = granted || bgHealth.notificationsAllowed
         if (!notifPermissionGranted) {
             scope.launch {
                 snackbarHostState.showSnackbar("Enable notifications in Android system settings to receive alerts.")
@@ -527,6 +549,60 @@ fun SettingsScreen(
                                 Text("Check for new chapters now")
                             }
                         }
+                    }
+                }
+
+                // 2b. Background Activity & Permissions
+                item(key = "background-permissions") {
+                    SettingsCard(title = "Background Activity & Permissions") {
+                        Text(
+                            text = if (bgHealth.allHealthy) {
+                                "All background permissions are active. Updates, downloads, chapter checks, and daily token claims can run reliably in the background."
+                            } else {
+                                "Grant these permissions so Android doesn't pause OTA updates, chapter downloads, or background checks when you leave the app."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AsuraTextSubtle,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        BackgroundPermissionRow(
+                            title = "Unrestricted battery",
+                            subtitle = "Keeps chapter & OTA downloads, update checks, and daily token claims running in background",
+                            granted = bgHealth.batteryUnrestricted,
+                            grantedLabel = "Unrestricted",
+                            actionLabel = "Allow",
+                            onAction = {
+                                if (!BackgroundHealth.requestUnrestrictedBattery(context)) {
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("Open Android App Info → Battery → Unrestricted.")
+                                    }
+                                }
+                            },
+                        )
+                        HorizontalDivider(color = AsuraOutline, modifier = Modifier.padding(vertical = 8.dp))
+                        BackgroundPermissionRow(
+                            title = "Notifications & download progress",
+                            subtitle = "Required for active foreground download bars, new chapter alerts, and ready-to-install updates",
+                            granted = bgHealth.notificationsAllowed,
+                            grantedLabel = "Allowed",
+                            actionLabel = "Allow",
+                            onAction = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    BackgroundHealth.openAppNotificationSettings(context)
+                                }
+                            },
+                        )
+                        HorizontalDivider(color = AsuraOutline, modifier = Modifier.padding(vertical = 8.dp))
+                        BackgroundPermissionRow(
+                            title = "Install app updates",
+                            subtitle = "Lets the in-app OTA updater launch the Android package installer after downloading",
+                            granted = bgHealth.canInstallPackages,
+                            grantedLabel = "Allowed",
+                            actionLabel = "Allow",
+                            onAction = { BackgroundHealth.openInstallUnknownAppsSettings(context) },
+                        )
                     }
                 }
 
@@ -987,5 +1063,61 @@ private fun SwitchSetting(
         }
         Spacer(Modifier.width(12.dp))
         Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun BackgroundPermissionRow(
+    title: String,
+    subtitle: String,
+    granted: Boolean,
+    grantedLabel: String,
+    actionLabel: String,
+    onAction: () -> Unit,
+) {
+    val badgeColor = if (granted) AsuraCompleted else AsuraHiatus
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (!granted) Modifier.clickable(onClick = onAction) else Modifier),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = if (granted) Icons.Default.CheckCircle else Icons.Default.WarningAmber,
+            contentDescription = null,
+            tint = badgeColor,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, color = Color.White)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = AsuraTextSubtle)
+        }
+        Spacer(Modifier.width(8.dp))
+        if (granted) {
+            Text(
+                text = grantedLabel,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = AsuraCompleted,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(AsuraCompleted.copy(alpha = 0.14f))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+        } else {
+            Text(
+                text = actionLabel,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = AsuraGold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(AsuraHiatus.copy(alpha = 0.16f))
+                    .border(1.dp, AsuraHiatus.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                    .clickable(onClick = onAction)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            )
+        }
     }
 }

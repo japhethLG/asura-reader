@@ -183,7 +183,7 @@ object ChapterChecker {
     fun syncSchedule(context: Context) {
         val settings = Graph.appPrefs.current
         val wm = WorkManager.getInstance(context)
-        if (!settings.checkNewChapters) {
+        if (!settings.checkNewChapters && !settings.autoDownloadEnabled) {
             wm.cancelUniqueWork(PERIODIC_WORK_NAME)
             wm.cancelUniqueWork(UNLOCK_WORK_NAME)
             return

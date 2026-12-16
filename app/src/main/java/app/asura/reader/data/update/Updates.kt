@@ -7,33 +7,57 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.net.Uri
+import android.os.Build
 import android.widget.Toast
+import androidx.core.app.NotificationCompat
 import androidx.core.content.FileProvider
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
 import app.asura.reader.BuildConfig
 import app.asura.reader.MainActivity
+import app.asura.reader.R
 import app.asura.reader.data.Graph
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 import okhttp3.Request
+
+/** Live state of an in-app OTA APK download (survives backgrounding & configuration changes). */
+sealed interface UpdateDownloadState {
+    data object Idle : UpdateDownloadState
+    data class Downloading(val info: ReleaseInfo, val progress: Float) : UpdateDownloadState
+    data class ReadyToInstall(val info: ReleaseInfo, val apk: File) : UpdateDownloadState
+    data class Failed(val info: ReleaseInfo, val message: String) : UpdateDownloadState
+}
 
 /** Metadata from version.json published next to the APK by .github/workflows/release.yml. */
 data class ReleaseInfo(
@@ -95,8 +119,41 @@ object Updates {
 
     private const val DIR = "updates"
     private const val WORK_NAME = "update-check"
+    private const val DOWNLOAD_WORK_NAME = "update-download"
     private const val CHANNEL_ID = "updates"
+    private const val PROGRESS_CHANNEL_ID = "update_download_progress"
     private const val NOTIFICATION_ID = 102
+    internal const val DOWNLOAD_NOTIFICATION_ID = 103
+    private const val READY_NOTIFICATION_ID = 104
+
+    private val _downloadState = MutableStateFlow<UpdateDownloadState>(UpdateDownloadState.Idle)
+    val downloadState: StateFlow<UpdateDownloadState> = _downloadState.asStateFlow()
+
+    internal fun setDownloadState(state: UpdateDownloadState) {
+        _downloadState.value = state
+    }
+
+    fun clearDownloadError() {
+        if (_downloadState.value is UpdateDownloadState.Failed) {
+            _downloadState.value = UpdateDownloadState.Idle
+        }
+    }
+
+    fun encode(info: ReleaseInfo): String = buildJsonObject {
+        put("versionCode", info.versionCode)
+        put("versionName", info.versionName)
+        put("size", info.size)
+        put("sha256", info.sha256)
+        put("apk", info.apk)
+        put("notes", buildJsonArray { info.notes.forEach { add(JsonPrimitive(it)) } })
+    }.toString()
+
+    /** Returns an already downloaded & verified APK for [info], or null if missing/corrupt. */
+    fun cachedApk(cacheDir: File, info: ReleaseInfo): File? {
+        val file = File(File(cacheDir, DIR), "AsuraReader-${info.versionCode}.apk")
+        if (!file.isFile || file.length() != info.size) return null
+        return if (runCatching { sha256Hex(file) == info.sha256 }.getOrDefault(false)) file else null
+    }
 
     private val SHA256 = Regex("[0-9a-f]{64}")
 
@@ -267,6 +324,71 @@ object Updates {
         runCatching { context.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID) }
     }
 
+    /** Ensures notification channels used by OTA update alerts & download progress exist. */
+    fun ensureChannels(context: Context) {
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "App updates", NotificationManager.IMPORTANCE_DEFAULT),
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(PROGRESS_CHANNEL_ID, "Update download progress", NotificationManager.IMPORTANCE_LOW).apply {
+                setShowBadge(false)
+            },
+        )
+    }
+
+    internal fun buildDownloadNotification(
+        context: Context,
+        versionName: String,
+        progressPct: Int,
+        indeterminate: Boolean = false,
+    ): Notification {
+        ensureChannels(context)
+        val open = PendingIntent.getActivity(
+            context,
+            DOWNLOAD_NOTIFICATION_ID,
+            Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val subtitle = if (indeterminate) {
+            "Preparing download…"
+        } else {
+            "Downloading in background · $progressPct%"
+        }
+        return NotificationCompat.Builder(context, PROGRESS_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("Updating Asura Reader to $versionName")
+            .setContentText(subtitle)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setProgress(100, progressPct.coerceIn(0, 100), indeterminate)
+            .setContentIntent(open)
+            .build()
+    }
+
+    internal fun notifyReadyToInstall(context: Context, info: ReleaseInfo, apk: File) {
+        runCatching {
+            ensureChannels(context)
+            val nm = context.getSystemService(NotificationManager::class.java) ?: return
+            if (!nm.areNotificationsEnabled()) return
+            val installPending = PendingIntent.getActivity(
+                context,
+                READY_NOTIFICATION_ID,
+                installerIntent(context, apk),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            val notif = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle("Asura Reader ${info.versionName} ready to install")
+                .setContentText("Download verified. Tap to install update.")
+                .setContentIntent(installPending)
+                .setAutoCancel(true)
+                .build()
+            nm.notify(READY_NOTIFICATION_ID, notif)
+        }
+    }
+
     /** Downloads the release APK into cache and verifies its exact size and SHA-256. */
     suspend fun download(
         cacheDir: File,
@@ -274,6 +396,10 @@ object Updates {
         info: ReleaseInfo,
         onProgress: (downloaded: Long, total: Long) -> Unit = { _, _ -> },
     ): File = withContext(Dispatchers.IO) {
+        cachedApk(cacheDir, info)?.let { existing ->
+            onProgress(info.size, info.size)
+            return@withContext existing
+        }
         val dir = File(cacheDir, DIR).apply { deleteRecursively(); mkdirs() }
         val part = File(dir, "AsuraReader-${info.versionCode}.apk.part")
         val request = Request.Builder()
@@ -312,14 +438,19 @@ object Updates {
         }
     }
 
-    /** Hands the verified APK to Android's package installer via a read-only FileProvider URI. */
-    fun openInstaller(activity: Activity, apk: File): Boolean {
-        val uri = FileProvider.getUriForFile(activity, "${activity.packageName}$AUTHORITY_SUFFIX", apk)
-        val intent = Intent(Intent.ACTION_VIEW)
+    fun installerIntent(context: Context, apk: File): Intent {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}$AUTHORITY_SUFFIX", apk)
+        return Intent(Intent.ACTION_VIEW)
             .setDataAndType(uri, "application/vnd.android.package-archive")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        return runCatching { activity.startActivity(intent) }.isSuccess
     }
+
+    /** Hands the verified APK to Android's package installer via a read-only FileProvider URI. */
+    fun openInstaller(context: Context, apk: File): Boolean =
+        runCatching {
+            context.getSystemService(NotificationManager::class.java)?.cancel(READY_NOTIFICATION_ID)
+            context.startActivity(installerIntent(context, apk))
+        }.isSuccess
 
     fun openReleasesPage(context: Context) {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES_PAGE))
@@ -327,44 +458,144 @@ object Updates {
         runCatching { context.startActivity(intent) }
     }
 
-    @Volatile
-    private var installing = false
-
     /**
-     * Downloads, verifies, and opens the update in Android's package installer.
-     * Falls back to opening the GitHub release page if download or launch fails.
+     * Starts a foreground-service-backed WorkManager OTA download so the APK keeps downloading
+     * cleanly even when the user switches apps or turns off the screen.
+     * If the verified APK is already cached, launches the installer immediately.
      */
-    suspend fun install(
-        activity: Activity,
-        http: OkHttpClient,
-        info: ReleaseInfo,
-        onProgress: (Float?) -> Unit = {},
-    ) {
-        if (installing) return
-        installing = true
-        onProgress(0f)
-        try {
-            val apk = runCatching {
-                download(activity.cacheDir, http, info) { done, total ->
-                    val fraction = if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else 0f
-                    onProgress(fraction)
-                }
-            }.getOrNull()
-
-            if (apk == null || !openInstaller(activity, apk)) {
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(
-                        activity,
-                        "Couldn't start the installer — opening the release page instead",
-                        Toast.LENGTH_LONG,
-                    ).show()
-                }
-                openReleasesPage(activity)
+    fun startBackgroundDownload(context: Context, info: ReleaseInfo) {
+        val appCtx = context.applicationContext
+        val cur = _downloadState.value
+        if (cur is UpdateDownloadState.Downloading && cur.info.versionCode == info.versionCode) return
+        if (cur is UpdateDownloadState.ReadyToInstall &&
+            cur.info.versionCode == info.versionCode &&
+            cur.apk.isFile &&
+            cur.apk.length() == info.size
+        ) {
+            if (!openInstaller(context, cur.apk)) {
+                openReleasesPage(context)
             }
-        } finally {
-            installing = false
-            onProgress(null)
+            return
         }
+        val already = cachedApk(appCtx.cacheDir, info)
+        if (already != null) {
+            _downloadState.value = UpdateDownloadState.ReadyToInstall(info, already)
+            if (!openInstaller(context, already)) {
+                openReleasesPage(context)
+            }
+            return
+        }
+
+        _downloadState.value = UpdateDownloadState.Downloading(info, 0f)
+        val request = OneTimeWorkRequestBuilder<UpdateDownloadWorker>()
+            .setConstraints(
+                Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .build(),
+            )
+            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+            .setInputData(workDataOf(UpdateDownloadWorker.KEY_INFO_JSON to encode(info)))
+            .build()
+        WorkManager.getInstance(appCtx).enqueueUniqueWork(
+            DOWNLOAD_WORK_NAME,
+            ExistingWorkPolicy.REPLACE,
+            request,
+        )
+    }
+
+    /** Syncs in-memory download state with any already-verified cached APK for [info]. */
+    fun syncCachedReadyState(context: Context, info: ReleaseInfo?) {
+        if (info == null) return
+        val cur = _downloadState.value
+        if (cur is UpdateDownloadState.Downloading) return
+        val cached = cachedApk(context.applicationContext.cacheDir, info)
+        if (cached != null) {
+            _downloadState.value = UpdateDownloadState.ReadyToInstall(info, cached)
+        }
+    }
+
+    /** Fallback helper when launching installer fails from foreground UI. */
+    fun launchInstallerOrFallback(activity: Activity, apk: File) {
+        if (!openInstaller(activity, apk)) {
+            Toast.makeText(
+                activity,
+                "Couldn't start the installer — opening the release page instead",
+                Toast.LENGTH_LONG,
+            ).show()
+            openReleasesPage(activity)
+        }
+    }
+}
+
+/**
+ * Foreground-service-backed WorkManager worker that downloads and SHA-256 verifies an OTA APK
+ * safely in the background without being killed by Android's Cached App Freezer.
+ */
+class UpdateDownloadWorker(
+    appContext: Context,
+    params: WorkerParameters,
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun getForegroundInfo(): ForegroundInfo {
+        val info = Updates.parse(inputData.getString(KEY_INFO_JSON))
+        return foregroundInfo(info?.versionName ?: "latest", 0, indeterminate = true)
+    }
+
+    override suspend fun doWork(): Result {
+        val info = Updates.parse(inputData.getString(KEY_INFO_JSON)) ?: return Result.failure()
+        Updates.setDownloadState(UpdateDownloadState.Downloading(info, 0f))
+        runCatching { setForeground(foregroundInfo(info.versionName, 0, indeterminate = true)) }
+
+        var lastNotifPct = -1
+        var lastNotifAt = 0L
+
+        return try {
+            val apk = Updates.download(applicationContext.cacheDir, Graph.updateHttp, info) { done, total ->
+                val frac = if (total > 0L) (done.toFloat() / total).coerceIn(0f, 1f) else 0f
+                Updates.setDownloadState(UpdateDownloadState.Downloading(info, frac))
+                val pct = (frac * 100f).toInt().coerceIn(0, 100)
+                val now = System.currentTimeMillis()
+                if (pct != lastNotifPct && (pct == 100 || pct - lastNotifPct >= 3 || now - lastNotifAt >= 600L)) {
+                    lastNotifPct = pct
+                    lastNotifAt = now
+                    runCatching {
+                        val nm = applicationContext.getSystemService(NotificationManager::class.java)
+                        nm?.notify(
+                            Updates.DOWNLOAD_NOTIFICATION_ID,
+                            Updates.buildDownloadNotification(applicationContext, info.versionName, pct),
+                        )
+                    }
+                }
+            }
+            Updates.setDownloadState(UpdateDownloadState.ReadyToInstall(info, apk))
+            Updates.notifyReadyToInstall(applicationContext, info, apk)
+            Result.success()
+        } catch (cancelled: CancellationException) {
+            Updates.setDownloadState(UpdateDownloadState.Idle)
+            throw cancelled
+        } catch (err: Exception) {
+            Updates.setDownloadState(
+                UpdateDownloadState.Failed(info, err.message ?: "Update download failed"),
+            )
+            Result.failure()
+        }
+    }
+
+    private fun foregroundInfo(versionName: String, pct: Int, indeterminate: Boolean): ForegroundInfo {
+        val notif = Updates.buildDownloadNotification(applicationContext, versionName, pct, indeterminate)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ForegroundInfo(
+                Updates.DOWNLOAD_NOTIFICATION_ID,
+                notif,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+            )
+        } else {
+            ForegroundInfo(Updates.DOWNLOAD_NOTIFICATION_ID, notif)
+        }
+    }
+
+    companion object {
+        const val KEY_INFO_JSON = "release_info_json"
     }
 }
 

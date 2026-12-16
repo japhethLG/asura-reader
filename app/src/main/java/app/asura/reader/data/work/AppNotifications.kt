@@ -7,7 +7,10 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -26,6 +29,7 @@ object AppNotifications {
 
     const val CHANNEL_NEW_CHAPTERS = "new_chapters"
     const val CHANNEL_DOWNLOADS = "chapter_downloads"
+    const val CHANNEL_DOWNLOAD_PROGRESS = "chapter_download_progress"
     const val CHANNEL_REWARDS = "daily_rewards"
     const val CHANNEL_SOCIAL = "social_alerts"
 
@@ -52,6 +56,16 @@ object AppNotifications {
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
                 description = "Alerts when offline chapter downloads finish"
+            },
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL_DOWNLOAD_PROGRESS,
+                "Active Downloads",
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = "Ongoing progress notification while downloading chapters in the background"
+                setShowBadge(false)
             },
         )
         manager.createNotificationChannel(

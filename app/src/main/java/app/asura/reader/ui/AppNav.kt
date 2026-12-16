@@ -49,6 +49,7 @@ import app.asura.reader.BuildConfig
 import app.asura.reader.data.Graph
 import app.asura.reader.data.remote.chapterKey
 import app.asura.reader.data.update.ReleaseInfo
+import app.asura.reader.data.update.UpdateDownloadState
 import app.asura.reader.data.update.Updates
 import app.asura.reader.data.work.ChapterChecker
 import app.asura.reader.data.work.DailyTokenClaimer
@@ -160,16 +161,42 @@ fun AppNav() {
     val pendingDeepLink by DeepLinkBus.pending.collectAsState()
 
     var updateOffer by remember { mutableStateOf<ReleaseInfo?>(null) }
-    var downloadProgress by remember { mutableStateOf<Float?>(null) }
+    val updateDownloadState by Updates.downloadState.collectAsState()
+    val downloadProgress: Float? = (updateDownloadState as? UpdateDownloadState.Downloading)?.progress
+    val readyToInstall: Boolean = (updateDownloadState as? UpdateDownloadState.ReadyToInstall)?.let {
+        it.info.versionCode == updateOffer?.versionCode && it.apk.isFile
+    } == true
+    var autoLaunchedCode by remember { mutableStateOf(0) }
     var showUpdatesDialog by remember { mutableStateOf(false) }
     var showAccountMenu by remember { mutableStateOf(false) }
     var pendingBrowsePreset by remember { mutableStateOf<BrowsePreset?>(null) }
     val appSnackbarHost = remember { androidx.compose.material3.SnackbarHostState() }
 
+    LaunchedEffect(updateDownloadState) {
+        when (val st = updateDownloadState) {
+            is UpdateDownloadState.ReadyToInstall -> {
+                if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                    autoLaunchedCode != st.info.versionCode
+                ) {
+                    autoLaunchedCode = st.info.versionCode
+                    context.findActivity()?.let { activity ->
+                        Updates.launchInstallerOrFallback(activity, st.apk)
+                    }
+                }
+            }
+            is UpdateDownloadState.Failed -> {
+                appSnackbarHost.showSnackbar("Update download failed: ${st.message}")
+                Updates.clearDownloadError()
+            }
+            else -> Unit
+        }
+    }
+
     LaunchedEffect(pendingDeepLink) {
         val link = pendingDeepLink ?: return@LaunchedEffect
         DeepLinkBus.consume()
         when {
+            link.openRoute == "downloads" -> nav.switchTab(Routes.DOWNLOADS)
             link.openRoute == "messages" -> nav.navigate(Routes.MESSAGES)
             link.openRoute == "notifications" -> nav.navigate(Routes.NOTIFICATIONS)
             link.seriesId > 0L && link.chapterNumber != null ->
@@ -211,7 +238,10 @@ fun AppNav() {
                 if (!BuildConfig.DEBUG) {
                     scope.launch {
                         val offer = Updates.check(context, Graph.updateHttp)
-                        if (offer != null) Updates.cancelNotification(context)
+                        if (offer != null) {
+                            Updates.cancelNotification(context)
+                            Updates.syncCachedReadyState(context, offer)
+                        }
                         updateOffer = offer
                     }
                 }
@@ -222,12 +252,7 @@ fun AppNav() {
     }
 
     fun startInstall(info: ReleaseInfo) {
-        val activity = context.findActivity() ?: return
-        scope.launch {
-            Updates.install(activity, Graph.updateHttp, info) { progress ->
-                downloadProgress = progress
-            }
-        }
+        Updates.startBackgroundDownload(context, info)
     }
 
     fun openBrowseWith(preset: BrowsePreset? = null) {
@@ -246,6 +271,7 @@ fun AppNav() {
                         UpdateBanner(
                             info = info,
                             downloadProgress = downloadProgress,
+                            readyToInstall = readyToInstall,
                             onUpdate = { startInstall(info) },
                             onDismiss = {
                                 Updates.skip(context, info.versionCode)
@@ -498,7 +524,11 @@ fun AppNav() {
         UpdatesDialog(
             currentOffer = updateOffer,
             downloadProgress = downloadProgress,
-            onOfferFound = { updateOffer = it },
+            readyToInstall = readyToInstall,
+            onOfferFound = {
+                updateOffer = it
+                Updates.syncCachedReadyState(context, it)
+            },
             onInstall = { startInstall(it) },
             onDismiss = { showUpdatesDialog = false },
         )
