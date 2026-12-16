@@ -1,5 +1,6 @@
 package app.asura.reader.data.remote
 
+import android.content.res.Resources
 import app.asura.reader.data.local.AccountSession
 import app.asura.reader.data.remote.Astro.array
 import app.asura.reader.data.remote.Astro.bool
@@ -9,7 +10,10 @@ import app.asura.reader.data.remote.Astro.string
 import java.io.File
 import java.io.IOException
 import java.net.URLEncoder
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -334,14 +338,71 @@ class AsuraClient(
         return out
     }
 
-    /** Pushes a chapter read/view back to Asura Scans so cloud reading history stays in sync. */
-    fun recordChapterView(seriesId: Long, chapterId: Long): Boolean {
-        if (seriesId <= 0L || chapterId <= 0L) return false
-        val body = buildJsonObject {
+    /**
+     * Mirrors the website reader's read registration so the server sees the same signals:
+     * `POST /api/views/session` (device fingerprint), `POST /api/views/chapter` (view), and
+     * `POST /api/bookmarks/{slug}/read/{number}` (cloud read marker).
+     *
+     * Returns the device id issued by `/api/views/session` so callers can persist it and
+     * reuse it on later reads, exactly like the site's `__cf_vid`.
+     */
+    fun recordChapterRead(
+        seriesId: Long,
+        seriesSlug: String,
+        chapterId: Long,
+        chapterNumber: Double,
+        deviceVid: String? = null,
+        markRead: Boolean = true,
+    ): String? {
+        if (seriesId <= 0L || chapterId <= 0L) return deviceVid
+        var vid = deviceVid
+        val sessionBody = buildJsonObject {
+            put("chapter_id", chapterId)
+            put("fingerprint", deviceFingerprint())
+            if (!vid.isNullOrBlank()) put("vid", vid)
+        }.toString()
+        runCatching {
+            val raw = authedMutation("POST", "$base/api/views/session", sessionBody)
+            val fresh = json.parseToJsonElement(raw).jsonObject.string("vid")
+            if (fresh.isNotBlank()) vid = fresh
+        }
+        val viewBody = buildJsonObject {
             put("chapter_id", chapterId)
             put("series_id", seriesId)
         }.toString()
-        return runCatching { authedMutation("POST", "$base/api/views/chapter", body) }.isSuccess
+        runCatching { authedMutation("POST", "$base/api/views/chapter", viewBody) }
+        if (markRead && seriesSlug.isNotBlank()) {
+            runCatching {
+                authedMutation("POST", "$base/api/bookmarks/$seriesSlug/read/${chapterNumber.chapterKey()}", "")
+            }
+        }
+        return vid
+    }
+
+    /** Payload shaped like the website's `deviceFingerprint.js` (values the server expects). */
+    private fun deviceFingerprint(): JsonObject {
+        val langTag = Locale.getDefault().toLanguageTag().ifBlank { "en-US" }
+        val metrics = runCatching { Resources.getSystem().displayMetrics }.getOrNull()
+        return buildJsonObject {
+            put("tz", TimeZone.getDefault().id)
+            put("lang", langTag)
+            put("langs", langTag)
+            put("platform", "Linux armv8l")
+            put("ua", BROWSER_USER_AGENT)
+            put("vendor", "Google Inc.")
+            put("cores", Runtime.getRuntime().availableProcessors().coerceAtLeast(1))
+            put("memory", 8)
+            put("touch", 5)
+            put("ck", true)
+            put("online", true)
+            if (metrics != null) {
+                put("screen", "${metrics.widthPixels}x${metrics.heightPixels}x${metrics.densityDpi}")
+                put("dpr", (metrics.density * 100).roundToInt() / 100.0)
+                val widthDp = (metrics.widthPixels / metrics.density).roundToInt()
+                val heightDp = (metrics.heightPixels / metrics.density).roundToInt()
+                put("vp", "${widthDp}x${heightDp}")
+            }
+        }
     }
 
     /** Submits a 1..10 series rating for the signed-in account. */

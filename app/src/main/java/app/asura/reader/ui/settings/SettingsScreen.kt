@@ -206,7 +206,7 @@ fun SettingsScreen(
                             session!!.hasPremium ->
                                 "Your Asura+ membership already includes early access"
                             session!!.tokenFeaturesDisabled ->
-                                "Paused by account flag (token_features_disabled) — read a chapter to re-check"
+                                "Account flag is set — auto-claim still tries the daily token API"
                             !session!!.emailVerified ->
                                 "Verify your email on asurascans.com to claim daily tokens"
                             claimedToday -> buildString {
@@ -252,9 +252,9 @@ fun SettingsScreen(
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 text = if (appSettings.dailyTokenOnlyOnRead) {
-                                    "Waits until you read a chapter (registers your chapter view first and re-checks token eligibility)."
+                                    "Waits until you open a chapter, then registers the read exactly like the website (fingerprint session + view) and claims."
                                 } else {
-                                    "Also checks on app open and every 6h in the background (skipped automatically if token_features_disabled)."
+                                    "Claims on app open and every 6h in the background. Simulates a chapter read first, then claims."
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = AsuraTextSubtle,
@@ -292,7 +292,6 @@ fun SettingsScreen(
                                 } else {
                                     Text(
                                         when {
-                                            session!!.tokenFeaturesDisabled -> "Re-check token eligibility"
                                             claimedToday -> "Refresh daily token status"
                                             else -> "Claim daily token now"
                                         },

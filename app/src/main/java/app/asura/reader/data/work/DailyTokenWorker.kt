@@ -31,6 +31,9 @@ enum class DailyTokenTrigger {
 object DailyTokenPolicy {
     private val UTC_DAY = DateTimeFormatter.ISO_LOCAL_DATE.withZone(ZoneOffset.UTC)
 
+    /** Failed auto attempts back off so a daily 403 can't loop on every resume. */
+    const val AUTO_RETRY_COOLDOWN_MS = 30 * 60 * 1000L
+
     fun utcDayKey(now: Instant = Instant.now()): String = UTC_DAY.format(now)
 
     fun shouldAttemptClaim(
@@ -39,10 +42,11 @@ object DailyTokenPolicy {
         onlyOnRead: Boolean = true,
         hasPremium: Boolean = false,
         emailVerified: Boolean = true,
-        tokenFeaturesDisabled: Boolean = false,
         lastClaimUtcDay: String,
+        lastAttemptAt: Long = 0L,
         todayUtcDay: String = utcDayKey(),
         trigger: DailyTokenTrigger = DailyTokenTrigger.CHAPTER_READ,
+        nowMillis: Long = System.currentTimeMillis(),
     ): Boolean {
         if (!signedIn) return false
         val isManual = trigger == DailyTokenTrigger.MANUAL
@@ -51,11 +55,9 @@ object DailyTokenPolicy {
         if (!isManual && !autoClaimEnabled) return false
         if (!isManual && onlyOnRead && trigger != DailyTokenTrigger.CHAPTER_READ) return false
         if (!isManual && lastClaimUtcDay == todayUtcDay) return false
-        // When token_features_disabled is set, NEVER call /api/tokens/* in background/app-resume.
-        // Only allow a fresh session re-check right after the user actually reads a chapter (or manual tap).
-        if (tokenFeaturesDisabled && trigger != DailyTokenTrigger.CHAPTER_READ && !isManual) {
-            return false
-        }
+        if (!isManual && nowMillis - lastAttemptAt < AUTO_RETRY_COOLDOWN_MS) return false
+        // `token_features_disabled` no longer blocks: the claim endpoint is not gated by it
+        // and background claims replay a chapter read before POSTing.
         return true
     }
 
@@ -98,8 +100,7 @@ object DailyTokenClaimer {
             settings.autoClaimDailyToken &&
             !settings.dailyTokenOnlyOnRead &&
             !session.hasPremium &&
-            session.emailVerified &&
-            !session.tokenFeaturesDisabled
+            session.emailVerified
 
         if (!shouldScheduleBackground) {
             manager.cancelUniqueWork(WORK_NAME)
@@ -119,12 +120,13 @@ object DailyTokenClaimer {
     }
 
     /**
-     * Checks account eligibility (including `token_features_disabled` and `email_verified`)
-     * and claims today's free Asura token when permitted.
+     * Claims today's free Asura token when the daily gate allows it. Before POSTing, it
+     * replays the same chapter-read registration the website sends (`views/session` with a
+     * device fingerprint, `views/chapter`, cloud read marker) for the latest chapter, then
+     * refreshes the session flags so changes to `token_features_disabled` are picked up.
      *
-     * On [DailyTokenTrigger.CHAPTER_READ] (or [DailyTokenTrigger.MANUAL]), if the account was
-     * previously flagged `token_features_disabled`, refreshes `/api/auth/refresh` first so
-     * newly unlocked token features after reading a chapter are picked up immediately.
+     * The claim endpoint is attempted even when `token_features_disabled` is set: that flag
+     * hides the website UI and blocks balance/status, but the server still accepts a claim.
      */
     suspend fun claimIfEligible(
         context: Context,
@@ -134,6 +136,7 @@ object DailyTokenClaimer {
         val settings = Graph.appPrefs.current
         var session = Graph.accountPrefs.current ?: return@withLock null
         val today = DailyTokenPolicy.utcDayKey()
+        val now = System.currentTimeMillis()
 
         if (!DailyTokenPolicy.shouldAttemptClaim(
                 signedIn = true,
@@ -141,35 +144,30 @@ object DailyTokenClaimer {
                 onlyOnRead = settings.dailyTokenOnlyOnRead,
                 hasPremium = session.hasPremium,
                 emailVerified = session.emailVerified,
-                tokenFeaturesDisabled = session.tokenFeaturesDisabled,
                 lastClaimUtcDay = settings.lastTokenClaimUtcDay,
+                lastAttemptAt = settings.lastTokenAttemptAt,
                 todayUtcDay = today,
                 trigger = trigger,
+                nowMillis = now,
             )
         ) {
             return@withLock null
         }
 
         return@withLock withContext(Dispatchers.IO) {
-            // If previously flagged token_features_disabled, refresh session right after chapter read
-            // (or manual tap) to check whether the server has re-enabled token features.
-            if (session.tokenFeaturesDisabled || trigger == DailyTokenTrigger.MANUAL) {
-                session = Graph.repo.refreshSessionFlags() ?: session
-            }
+            // Stamp the attempt before any network call so failures share one cooldown.
+            Graph.appPrefs.update { it.copy(lastTokenAttemptAt = now) }
 
-            if (session.tokenFeaturesDisabled) {
-                syncSchedule(context)
-                return@withContext DailyTokenStatus(
-                    claimedToday = false,
-                    balance = settings.lastKnownTokenBalance.coerceAtLeast(0),
-                    justClaimed = false,
-                    error = "Token features are currently paused on this account. Keep reading chapters to unlock.",
-                )
-            }
+            // Replay the website's read registration for the latest chapter so the claim is
+            // always preceded by the same chapter-read signals, even when the app was in
+            // the background or opened from a cold start.
+            runCatching { Graph.repo.simulateChapterRead() }
+            session = Graph.repo.refreshSessionFlags() ?: session
+
             if (!session.emailVerified) {
                 return@withContext DailyTokenStatus(
                     claimedToday = false,
-                    balance = settings.lastKnownTokenBalance.coerceAtLeast(0),
+                    balance = Graph.appPrefs.current.lastKnownTokenBalance.coerceAtLeast(0),
                     justClaimed = false,
                     error = "Verify your email on asurascans.com to claim daily tokens.",
                 )
@@ -181,19 +179,15 @@ object DailyTokenClaimer {
             runCatching { Graph.repo.claimDailyTokenIfNeeded() }
                 .fold(
                     onSuccess = { status ->
-                        if (status.claimedToday) {
+                        if (status.justClaimed) {
                             Graph.appPrefs.update {
                                 it.copy(
                                     lastTokenClaimUtcDay = today,
-                                    lastTokenClaimAt = if (status.justClaimed || it.lastTokenClaimAt == 0L) {
-                                        System.currentTimeMillis()
-                                    } else {
-                                        it.lastTokenClaimAt
-                                    },
+                                    lastTokenClaimAt = System.currentTimeMillis(),
                                     lastKnownTokenBalance = status.balance,
                                 )
                             }
-                            if (status.justClaimed && notifyIfClaimed && Graph.appPrefs.current.notifyDailyToken) {
+                            if (notifyIfClaimed && Graph.appPrefs.current.notifyDailyToken) {
                                 AppNotifications.notifyDailyTokenClaimed(context, status.balance)
                             }
                         } else {
@@ -203,15 +197,15 @@ object DailyTokenClaimer {
                     },
                     onFailure = { err ->
                         val msg = err.message ?: "Could not claim daily token."
-                        if (DailyTokenPolicy.isDisabledError(msg)) {
-                            Graph.accountPrefs.save(session.copy(tokenFeaturesDisabled = true))
-                            syncSchedule(context)
-                        }
                         DailyTokenStatus(
                             claimedToday = false,
-                            balance = settings.lastKnownTokenBalance.coerceAtLeast(0),
+                            balance = Graph.appPrefs.current.lastKnownTokenBalance.coerceAtLeast(0),
                             justClaimed = false,
-                            error = msg,
+                            error = if (DailyTokenPolicy.isDisabledError(msg)) {
+                                "No daily token available right now — already claimed today or token features are paused."
+                            } else {
+                                msg
+                            },
                         )
                     },
                 )
@@ -223,6 +217,7 @@ object DailyTokenClaimer {
             it.copy(
                 lastTokenClaimUtcDay = "",
                 lastTokenClaimAt = 0L,
+                lastTokenAttemptAt = 0L,
                 lastKnownTokenBalance = -1,
             )
         }

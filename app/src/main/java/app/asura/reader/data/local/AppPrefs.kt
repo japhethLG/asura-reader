@@ -23,7 +23,9 @@ data class AppSettings(
     val notifyDailyToken: Boolean = true,
     val lastTokenClaimUtcDay: String = "",
     val lastTokenClaimAt: Long = 0L,
+    val lastTokenAttemptAt: Long = 0L,
     val lastKnownTokenBalance: Int = -1,
+    val deviceVid: String = "",
 )
 
 class AppPrefs(context: Context) {
@@ -52,7 +54,9 @@ class AppPrefs(context: Context) {
         notifyDailyToken = prefs.getBoolean(KEY_NOTIFY_DAILY_TOKEN, true),
         lastTokenClaimUtcDay = prefs.getString(KEY_LAST_TOKEN_CLAIM_DAY, "").orEmpty(),
         lastTokenClaimAt = prefs.getLong(KEY_LAST_TOKEN_CLAIM_AT, 0L),
+        lastTokenAttemptAt = prefs.getLong(KEY_LAST_TOKEN_ATTEMPT_AT, 0L),
         lastKnownTokenBalance = prefs.getInt(KEY_LAST_TOKEN_BALANCE, -1),
+        deviceVid = prefs.getString(KEY_DEVICE_VID, "").orEmpty(),
     )
 
     fun update(transform: (AppSettings) -> AppSettings) {
@@ -76,7 +80,9 @@ class AppPrefs(context: Context) {
             .putBoolean(KEY_NOTIFY_DAILY_TOKEN, next.notifyDailyToken)
             .putString(KEY_LAST_TOKEN_CLAIM_DAY, next.lastTokenClaimUtcDay)
             .putLong(KEY_LAST_TOKEN_CLAIM_AT, next.lastTokenClaimAt)
+            .putLong(KEY_LAST_TOKEN_ATTEMPT_AT, next.lastTokenAttemptAt)
             .putInt(KEY_LAST_TOKEN_BALANCE, next.lastKnownTokenBalance)
+            .putString(KEY_DEVICE_VID, next.deviceVid)
             .apply()
     }
 
@@ -100,6 +106,8 @@ class AppPrefs(context: Context) {
         private const val KEY_NOTIFY_DAILY_TOKEN = "notify_daily_token"
         private const val KEY_LAST_TOKEN_CLAIM_DAY = "last_token_claim_utc_day"
         private const val KEY_LAST_TOKEN_CLAIM_AT = "last_token_claim_at"
+        private const val KEY_LAST_TOKEN_ATTEMPT_AT = "last_token_attempt_at"
         private const val KEY_LAST_TOKEN_BALANCE = "last_known_token_balance"
+        private const val KEY_DEVICE_VID = "device_vid"
     }
 }

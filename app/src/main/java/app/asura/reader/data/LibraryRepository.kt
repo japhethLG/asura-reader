@@ -4,6 +4,7 @@ import android.content.Context
 import app.asura.reader.data.local.AccountPrefs
 import app.asura.reader.data.local.AccountSession
 import app.asura.reader.data.local.ActiveDownload
+import app.asura.reader.data.local.AppPrefs
 import app.asura.reader.data.local.ChapterRow
 import app.asura.reader.data.local.DownloadedSeries
 import app.asura.reader.data.local.LibraryItem
@@ -34,10 +35,13 @@ import app.asura.reader.data.remote.UserCommentActivity
 import app.asura.reader.data.remote.chapterKey
 import app.asura.reader.data.remote.pageFileName
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** A page the reader can show: either a local file or a remote URL. */
@@ -65,8 +69,12 @@ class LibraryRepository(
     private val api: AsuraClient,
     private val store: LibraryStore,
     private val accountPrefs: AccountPrefs,
+    private val appPrefs: AppPrefs,
     private val context: Context,
 ) {
+
+    /** App-scoped, best-effort cloud write lane so reading never waits on telemetry. */
+    private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val changes = store.changes
 
@@ -268,20 +276,63 @@ class LibraryRepository(
     suspend fun markChapterRead(seriesId: Long, number: Double, read: Boolean = true) =
         withContext(Dispatchers.IO) {
             store.markChapterRead(seriesId, number, read)
-            if (read && accountPrefs.current != null) {
-                val chapterId = store.chapter(seriesId, number)?.chapterId ?: 0L
-                if (chapterId > 0L) runCatching { api.recordChapterView(seriesId, chapterId) }
-            }
+            if (read) backgroundScope.launch { registerChapterRead(seriesId, number, markRead = true) }
         }
 
     suspend fun markChaptersReadUpTo(seriesId: Long, number: Double) =
         withContext(Dispatchers.IO) {
             store.markChaptersReadUpTo(seriesId, number)
-            if (accountPrefs.current != null) {
-                val chapterId = store.chapter(seriesId, number)?.chapterId ?: 0L
-                if (chapterId > 0L) runCatching { api.recordChapterView(seriesId, chapterId) }
+            backgroundScope.launch { registerChapterRead(seriesId, number, markRead = true) }
+        }
+
+    /**
+     * Sends the same read signals the website reader sends when a chapter page opens:
+     * device fingerprint session, chapter view, and cloud read marker. Best-effort.
+     */
+    private suspend fun registerChapterRead(seriesId: Long, number: Double, markRead: Boolean) {
+        if (accountPrefs.current == null) return
+        val series = store.series(seriesId) ?: return
+        val chapter = store.chapter(seriesId, number) ?: return
+        if (chapter.chapterId <= 0L) return
+        val vid = runCatching {
+            api.recordChapterRead(
+                seriesId = seriesId,
+                seriesSlug = series.slug,
+                chapterId = chapter.chapterId,
+                chapterNumber = number,
+                deviceVid = appPrefs.current.deviceVid.takeIf { it.isNotBlank() },
+                markRead = markRead,
+            )
+        }.getOrNull()
+        if (!vid.isNullOrBlank() && vid != appPrefs.current.deviceVid) {
+            appPrefs.update { it.copy(deviceVid = vid) }
+        }
+    }
+
+    /**
+     * Stand-in chapter read used before automatic claims: re-registers the most recent
+     * chapter from local history, or the newest unlocked chapter of a followed series when
+     * history is empty, so the server sees a read in the same request shape as the site.
+     */
+    suspend fun simulateChapterRead(): Boolean = withContext(Dispatchers.IO) {
+        if (accountPrefs.current == null) return@withContext false
+        val history = store.localReadingHistory(1).firstOrNull()
+        if (history != null) {
+            val chapter = store.chapter(history.seriesId, history.chapterNumber)
+            if (chapter != null && chapter.chapterId > 0L) {
+                registerChapterRead(history.seriesId, history.chapterNumber, markRead = true)
+                return@withContext true
             }
         }
+        for (series in store.followed()) {
+            val chapter = store.chapters(series.id)
+                .lastOrNull { it.chapterId > 0L && !it.isPremium }
+                ?: continue
+            registerChapterRead(series.id, chapter.number, markRead = false)
+            return@withContext true
+        }
+        false
+    }
 
     // Ratings & Comments --------------------------------------------------------------
 

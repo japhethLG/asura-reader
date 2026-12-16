@@ -35,7 +35,7 @@ object Graph {
             },
         )
     }
-    val repo: LibraryRepository by lazy { LibraryRepository(api, store, accountPrefs, app) }
+    val repo: LibraryRepository by lazy { LibraryRepository(api, store, accountPrefs, appPrefs, app) }
 
     /** Plain HTTP client for GitHub OTA checks and APK downloads. */
     val updateHttp: OkHttpClient by lazy {

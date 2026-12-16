@@ -292,7 +292,7 @@ fun AsuraAccountMenuDialog(
                             Icon(
                                 imageVector = Icons.Default.MonetizationOn,
                                 contentDescription = null,
-                                tint = if (acc.tokenFeaturesDisabled) AsuraTextSubtle else AsuraGold,
+                                tint = AsuraGold,
                                 modifier = Modifier.size(20.dp),
                             )
                             Column(modifier = Modifier.weight(1f)) {
@@ -304,22 +304,23 @@ fun AsuraAccountMenuDialog(
                                 )
                                 Text(
                                     text = when {
-                                        acc.tokenFeaturesDisabled -> "Paused · Read a chapter to unlock"
-                                        !acc.emailVerified -> "Verify your email to claim daily tokens"
                                         claimedToday -> "Claimed today · Auto-claim ${if (appSettings.autoClaimDailyToken) "ON" else "OFF"}"
+                                        !acc.emailVerified -> "Verify your email to claim daily tokens"
+                                        acc.tokenFeaturesDisabled ->
+                                            "Auto-claim registers a chapter read before claiming"
                                         appSettings.autoClaimDailyToken && appSettings.dailyTokenOnlyOnRead ->
                                             "Auto-claims after reading a chapter"
                                         else -> "Daily free token ready to claim"
                                     },
                                     color = when {
-                                        claimedToday && !acc.tokenFeaturesDisabled -> Color(0xFF4ADE80)
-                                        acc.tokenFeaturesDisabled || !acc.emailVerified -> AsuraTextSubtle
+                                        claimedToday -> Color(0xFF4ADE80)
+                                        !acc.emailVerified -> AsuraTextSubtle
                                         else -> AsuraTextMuted
                                     },
                                     fontSize = 11.sp,
                                 )
                             }
-                            if (claimedToday && !acc.tokenFeaturesDisabled) {
+                            if (claimedToday) {
                                 Icon(
                                     imageVector = Icons.Default.CheckCircle,
                                     contentDescription = "Claimed today",
@@ -341,7 +342,7 @@ fun AsuraAccountMenuDialog(
                                     },
                                     shape = RoundedCornerShape(8.dp),
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (acc.tokenFeaturesDisabled) AsuraSurfaceHigh else AsuraPurple,
+                                        containerColor = AsuraPurple,
                                     ),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                                     modifier = Modifier.height(32.dp),
@@ -350,7 +351,7 @@ fun AsuraAccountMenuDialog(
                                         CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = Color.White)
                                     } else {
                                         Text(
-                                            text = if (acc.tokenFeaturesDisabled) "Re-check" else "Claim",
+                                            text = "Claim",
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold,
                                         )

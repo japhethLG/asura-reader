@@ -359,10 +359,48 @@ class HomeAndReaderFeaturesTest {
         // Disabled -> skip unless manual
         assertFalse(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = false, lastClaimUtcDay = "", todayUtcDay = today, trigger = DailyTokenTrigger.CHAPTER_READ))
         assertTrue(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = false, lastClaimUtcDay = "", todayUtcDay = today, trigger = DailyTokenTrigger.MANUAL))
-        // token_features_disabled -> never hit API in background/resume; only re-check on CHAPTER_READ or MANUAL
-        assertFalse(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = true, onlyOnRead = false, tokenFeaturesDisabled = true, lastClaimUtcDay = "", todayUtcDay = today, trigger = DailyTokenTrigger.BACKGROUND))
-        assertFalse(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = true, onlyOnRead = false, tokenFeaturesDisabled = true, lastClaimUtcDay = "", todayUtcDay = today, trigger = DailyTokenTrigger.APP_RESUME))
-        assertTrue(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = true, onlyOnRead = true, tokenFeaturesDisabled = true, lastClaimUtcDay = "", todayUtcDay = today, trigger = DailyTokenTrigger.CHAPTER_READ))
+        // token_features_disabled no longer blocks: the claim endpoint still accepts claims
+        assertTrue(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = true, onlyOnRead = false, lastClaimUtcDay = "", todayUtcDay = today, trigger = DailyTokenTrigger.BACKGROUND))
+        assertTrue(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = true, onlyOnRead = false, lastClaimUtcDay = "", todayUtcDay = today, trigger = DailyTokenTrigger.APP_RESUME))
+        assertTrue(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = true, onlyOnRead = true, lastClaimUtcDay = "", todayUtcDay = today, trigger = DailyTokenTrigger.CHAPTER_READ))
+        // Failed auto attempts share a 30 min cooldown; manual taps ignore it
+        val now = Instant.parse("2026-12-16T05:00:00Z").toEpochMilli()
+        assertFalse(
+            DailyTokenPolicy.shouldAttemptClaim(
+                signedIn = true,
+                autoClaimEnabled = true,
+                onlyOnRead = true,
+                lastClaimUtcDay = "",
+                lastAttemptAt = now - 5 * 60 * 1000L,
+                todayUtcDay = today,
+                trigger = DailyTokenTrigger.CHAPTER_READ,
+                nowMillis = now,
+            ),
+        )
+        assertTrue(
+            DailyTokenPolicy.shouldAttemptClaim(
+                signedIn = true,
+                autoClaimEnabled = true,
+                onlyOnRead = true,
+                lastClaimUtcDay = "",
+                lastAttemptAt = now - DailyTokenPolicy.AUTO_RETRY_COOLDOWN_MS,
+                todayUtcDay = today,
+                trigger = DailyTokenTrigger.CHAPTER_READ,
+                nowMillis = now,
+            ),
+        )
+        assertTrue(
+            DailyTokenPolicy.shouldAttemptClaim(
+                signedIn = true,
+                autoClaimEnabled = true,
+                onlyOnRead = true,
+                lastClaimUtcDay = "",
+                lastAttemptAt = now,
+                todayUtcDay = today,
+                trigger = DailyTokenTrigger.MANUAL,
+                nowMillis = now,
+            ),
+        )
         // Premium or unverified email -> skip automatic claims
         assertFalse(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = true, hasPremium = true, lastClaimUtcDay = "", todayUtcDay = today, trigger = DailyTokenTrigger.CHAPTER_READ))
         assertFalse(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = true, emailVerified = false, lastClaimUtcDay = "", todayUtcDay = today, trigger = DailyTokenTrigger.CHAPTER_READ))
