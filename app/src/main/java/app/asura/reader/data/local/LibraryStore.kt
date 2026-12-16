@@ -506,6 +506,28 @@ class LibraryStore(context: Context) {
         }
     }
 
+    /** Returns token/early-access chapters unlocked locally, keyed by series slug. */
+    fun unlockedChapterKeysBySlug(): Map<String, Set<Double>> {
+        val raw = readUnlockedKeys()
+        if (raw.isEmpty()) return emptyMap()
+        val idToSlug = HashMap<Long, String>()
+        read.query("series", arrayOf("id", "slug"), null, null, null, null, null).use { c ->
+            while (c.moveToNext()) {
+                idToSlug[c.getLong(0)] = c.getString(1)
+            }
+        }
+        val out = HashMap<String, MutableSet<Double>>()
+        for (entry in raw) {
+            val parts = entry.split(':', limit = 2)
+            if (parts.size != 2) continue
+            val sid = parts[0].toLongOrNull() ?: continue
+            val num = parts[1].toDoubleOrNull() ?: continue
+            val slug = idToSlug[sid] ?: continue
+            out.getOrPut(slug) { HashSet() }.add(num)
+        }
+        return out
+    }
+
     // Reading progress ----------------------------------------------------------------
 
     /**

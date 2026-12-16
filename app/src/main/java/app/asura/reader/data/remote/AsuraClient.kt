@@ -10,6 +10,7 @@ import app.asura.reader.data.remote.Astro.string
 import java.io.File
 import java.io.IOException
 import java.net.URLEncoder
+import java.util.Base64
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
@@ -23,6 +24,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
@@ -240,7 +242,7 @@ class AsuraClient(
         // CDN-cached SSR HTML marks early-access chapters as locked for everyone; when signed in,
         // verify personal access (token-unlocked or Asura+ Premium) via the live JSON API just like LockedChapter.js.
         if ((ssrDetail.locked || ssrDetail.pages.isEmpty()) && !tokenProvider().isNullOrBlank()) {
-            val apiDetail = runCatching {
+            var apiDetail = runCatching {
                 chapterAccess(
                     slug = slug,
                     number = number,
@@ -248,6 +250,24 @@ class AsuraClient(
                     useDownloadPool = useDownloadPool,
                 )
             }.getOrNull()
+
+            // Optional-auth endpoint returns HTTP 200 with is_locked=true (not 401) if the JWT
+            // expired or clock-skewed; force one token refresh and re-check access once.
+            if (apiDetail == null || apiDetail.locked || apiDetail.pages.isEmpty()) {
+                val refreshed = tokenRefresher()?.takeIf { it.isNotBlank() }
+                if (refreshed != null) {
+                    apiDetail = runCatching {
+                        chapterAccess(
+                            slug = slug,
+                            number = number,
+                            bypassCache = true,
+                            useDownloadPool = useDownloadPool,
+                            explicitToken = refreshed,
+                        )
+                    }.getOrNull()
+                }
+            }
+
             if (apiDetail != null && !apiDetail.locked && apiDetail.pages.isNotEmpty()) {
                 return ssrDetail.copy(
                     id = apiDetail.id.takeIf { it > 0L } ?: ssrDetail.id,
@@ -272,12 +292,17 @@ class AsuraClient(
         number: Double,
         bypassCache: Boolean = true,
         useDownloadPool: Boolean = false,
+        explicitToken: String? = null,
     ): ChapterDetail {
         val qs = if (bypassCache) "?unlock_check=${System.currentTimeMillis()}" else ""
-        val raw = get(
-            url = "$base/api/series/$slug/chapters/${number.chapterKey()}$qs",
-            client = if (useDownloadPool) downloadHttp else http,
-        )
+        val url = "$base/api/series/$slug/chapters/${number.chapterKey()}$qs"
+        val client = if (useDownloadPool) downloadHttp else http
+        val raw = if (!explicitToken.isNullOrBlank()) {
+            executeGet(url, explicitToken, client, noStore = true)
+                ?: throw IOException("HTTP 401 for $url")
+        } else {
+            get(url = url, client = client, noStore = true)
+        }
         return parseChapterAccessJson(raw, fallbackNumber = number)
     }
 
@@ -328,7 +353,7 @@ class AsuraClient(
             .header("Content-Type", "application/json")
             .build()
 
-        downloadHttp.newCall(request).execute().use { response ->
+        http.newCall(request).execute().use { response ->
             val raw = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 throw IOException("Session refresh failed (HTTP ${response.code})")
@@ -1027,8 +1052,19 @@ class AsuraClient(
         return authedRequest(method, url, reqBody)
     }
 
+    /**
+     * Returns a non-expired access token, proactively refreshing when the JWT is expired or
+     * within 2 minutes of expiry (mirrors website `user.js` so optional-auth endpoints like
+     * `/api/series/{slug}/chapters/{n}` never silently fall back to guest mode with HTTP 200).
+     */
+    private fun activeToken(): String? {
+        val current = tokenProvider()?.takeIf { it.isNotBlank() } ?: return null
+        if (!isJwtExpiringSoon(current)) return current
+        return tokenRefresher()?.takeIf { it.isNotBlank() } ?: current
+    }
+
     private fun authedRequest(method: String, url: String, body: RequestBody?): String {
-        val initialToken = tokenProvider() ?: throw IOException("Sign in to perform this action.")
+        val initialToken = activeToken() ?: throw IOException("Sign in to perform this action.")
         var responseText = executeMutation(method, url, body, initialToken)
         if (responseText == null) {
             val refreshed = tokenRefresher() ?: throw IOException("Session expired. Please sign in again.")
@@ -1066,22 +1102,30 @@ class AsuraClient(
         }
     }
 
-    private fun get(url: String, client: OkHttpClient = http): String {
-        val initialToken = tokenProvider()?.takeIf { it.isNotBlank() }
-        val first = executeGet(url, initialToken, client)
+    private fun get(url: String, client: OkHttpClient = http, noStore: Boolean = false): String {
+        val initialToken = activeToken()
+        val first = executeGet(url, initialToken, client, noStore)
         if (first != null) return first
         // HTTP 401 while signed in -> refresh access token and retry once.
         val refreshed = tokenRefresher()?.takeIf { it.isNotBlank() }
-        return executeGet(url, refreshed, client)
+        return executeGet(url, refreshed, client, noStore)
             ?: throw IOException("HTTP 401 for $url")
     }
 
-    private fun executeGet(url: String, token: String?, client: OkHttpClient = http): String? {
+    private fun executeGet(
+        url: String,
+        token: String?,
+        client: OkHttpClient = http,
+        noStore: Boolean = false,
+    ): String? {
         val builder = Request.Builder()
             .url(url)
             .header("User-Agent", BROWSER_USER_AGENT)
             .header("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
             .header("Accept-Language", "en-US,en;q=0.9")
+        if (noStore) {
+            builder.header("Cache-Control", "no-store")
+        }
 
         if (!token.isNullOrBlank()) {
             builder.header("Authorization", "Bearer $token")
@@ -1507,6 +1551,27 @@ class AsuraClient(
         }
 
         const val CHAPTER_UNLOCK_TOKEN_COST = 5
+        const val JWT_REFRESH_BUFFER_MS = 120_000L
+
+        /**
+         * Decodes the `exp` claim from a JWT access token and returns true when it is already
+         * expired or within [bufferMs] (default 2 minutes, matching website `user.js`) of expiring.
+         */
+        fun isJwtExpiringSoon(
+            jwt: String?,
+            bufferMs: Long = JWT_REFRESH_BUFFER_MS,
+            nowMs: Long = System.currentTimeMillis(),
+        ): Boolean {
+            if (jwt.isNullOrBlank()) return false
+            val parts = jwt.split('.')
+            if (parts.size < 2) return false
+            return runCatching {
+                val decoded = Base64.getUrlDecoder().decode(parts[1]).toString(Charsets.UTF_8)
+                val expSec = (companionJson.parseToJsonElement(decoded).jsonObject["exp"] as? JsonPrimitive)
+                    ?.longOrNull ?: return false
+                expSec * 1_000L <= nowMs + bufferMs
+            }.getOrDefault(false)
+        }
 
         fun parseDailyTokenClaimResult(rawJson: String): Pair<Boolean, Int?> {
             val root = companionJson.parseToJsonElement(rawJson).jsonObject

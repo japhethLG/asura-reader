@@ -21,19 +21,50 @@ object Graph {
     val appPrefs: AppPrefs by lazy { AppPrefs(app) }
     val accountPrefs: AccountPrefs by lazy { AccountPrefs(app) }
     val readerPrefs: ReaderPrefs by lazy { ReaderPrefs(app) }
+    private val tokenRefreshLock = Any()
+    @Volatile private var lastTokenRefreshAt = 0L
+
     val api: AsuraClient by lazy {
         AsuraClient(
             tokenProvider = { accountPrefs.current?.accessToken?.takeIf { it.isNotBlank() } },
             tokenRefresher = {
-                val refresh = accountPrefs.current?.refreshToken?.takeIf { it.isNotBlank() }
-                    ?: return@AsuraClient null
-                runCatching {
-                    val fresh = api.refreshSession(refresh)
-                    accountPrefs.save(fresh)
-                    fresh.accessToken
-                }.getOrNull()
+                synchronized(tokenRefreshLock) {
+                    val cur = accountPrefs.current ?: return@synchronized null
+                    val now = System.currentTimeMillis()
+                    // Deduplicate concurrent refresh races (e.g., rotating refresh tokens on resume/chapter open).
+                    if (now - lastTokenRefreshAt < 5_000L &&
+                        !AsuraClient.isJwtExpiringSoon(cur.accessToken, bufferMs = 60_000L, nowMs = now)
+                    ) {
+                        return@synchronized cur.accessToken
+                    }
+                    val refresh = cur.refreshToken.takeIf { it.isNotBlank() }
+                        ?: return@synchronized null
+                    runCatching {
+                        val fresh = api.refreshSession(refresh)
+                        accountPrefs.save(fresh)
+                        lastTokenRefreshAt = System.currentTimeMillis()
+                        fresh.accessToken
+                    }.getOrNull()
+                }
             },
         )
+    }
+
+    /** Proactively refreshes the access token when expired or within 2 minutes of expiry. */
+    fun ensureFreshAccessToken(): String? {
+        val cur = accountPrefs.current ?: return null
+        if (!AsuraClient.isJwtExpiringSoon(cur.accessToken)) return cur.accessToken
+        return synchronized(tokenRefreshLock) {
+            val latest = accountPrefs.current ?: return@synchronized null
+            if (!AsuraClient.isJwtExpiringSoon(latest.accessToken)) return@synchronized latest.accessToken
+            val refresh = latest.refreshToken.takeIf { it.isNotBlank() } ?: return@synchronized latest.accessToken
+            runCatching {
+                val fresh = api.refreshSession(refresh)
+                accountPrefs.save(fresh)
+                lastTokenRefreshAt = System.currentTimeMillis()
+                fresh.accessToken
+            }.getOrNull() ?: latest.accessToken
+        }
     }
     val repo: LibraryRepository by lazy { LibraryRepository(api, store, accountPrefs, appPrefs, app) }
 

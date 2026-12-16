@@ -125,6 +125,9 @@ class LibraryRepository(
     fun readChaptersBySlug(): Flow<Map<String, Set<Double>>> =
         changes.map { store.readChapterKeysBySlug() }.flowOn(Dispatchers.IO)
 
+    fun unlockedChaptersBySlug(): Flow<Map<String, Set<Double>>> =
+        changes.map { store.unlockedChapterKeysBySlug() }.flowOn(Dispatchers.IO)
+
     fun series(id: Long): Flow<SeriesRow?> =
         changes.map { store.series(id) }.flowOn(Dispatchers.IO)
 

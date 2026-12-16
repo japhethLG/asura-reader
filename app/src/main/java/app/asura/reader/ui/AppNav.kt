@@ -221,6 +221,9 @@ fun AppNav() {
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    Graph.ensureFreshAccessToken()
+                }
                 scope.launch {
                     ChapterChecker.checkOnResumeIfStale(context)
                 }

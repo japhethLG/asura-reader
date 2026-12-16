@@ -109,6 +109,7 @@ fun HomeScreen(
 ) {
     val viewModel: HomeViewModel = appViewModel { HomeViewModel() }
     val readBySlug by viewModel.readChaptersBySlug.collectAsStateWithLifecycle()
+    val unlockedBySlug by viewModel.unlockedChaptersBySlug.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(viewModel.notice) {
@@ -311,17 +312,14 @@ fun HomeScreen(
                                 LatestUpdateRow(
                                     item = update,
                                     readChapters = readBySlug[update.slug].orEmpty(),
+                                    unlockedChapters = unlockedBySlug[update.slug].orEmpty(),
                                     onOpenSeries = { onOpenSeries(update.slug) },
                                     onOpenChapter = { chapter ->
-                                        if (chapter.isPremium) {
-                                            onOpenSeries(update.slug)
-                                        } else {
-                                            viewModel.openChapterDirect(
-                                                slug = update.slug,
-                                                chapterNumber = chapter.number,
-                                                onReady = onOpenChapter,
-                                            )
-                                        }
+                                        viewModel.openChapterDirect(
+                                            slug = update.slug,
+                                            chapterNumber = chapter.number,
+                                            onReady = onOpenChapter,
+                                        )
                                     },
                                 )
                             }
@@ -617,6 +615,7 @@ private fun HeroCoverflowCarousel(
 private fun LatestUpdateRow(
     item: LatestSeriesUpdate,
     readChapters: Set<Double>,
+    unlockedChapters: Set<Double>,
     onOpenSeries: () -> Unit,
     onOpenChapter: (LatestChapterEntry) -> Unit,
 ) {
@@ -682,8 +681,9 @@ private fun LatestUpdateRow(
 
                 item.chapters.forEach { chapter ->
                     val isRead = chapter.number in readChapters
+                    val effectivelyLocked = chapter.isPremium && chapter.number !in unlockedChapters
                     val relative = formatRelativeTime(chapter.publishedAt).ifBlank { chapter.timeAgo.orEmpty() }
-                    val countdown = if (chapter.isPremium) formatCountdown(chapter.earlyAccessUntil) else null
+                    val countdown = if (effectivelyLocked) formatCountdown(chapter.earlyAccessUntil) else null
 
                     Row(
                         modifier = Modifier
@@ -702,7 +702,7 @@ private fun LatestUpdateRow(
                                 AsuraCompleted,
                                 "Read",
                             )
-                            chapter.isPremium -> Quad(
+                            effectivelyLocked -> Quad(
                                 AsuraHiatus.copy(alpha = 0.16f),
                                 Icons.Default.Lock,
                                 AsuraHiatus,

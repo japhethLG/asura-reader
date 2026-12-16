@@ -537,4 +537,28 @@ class HomeAndReaderFeaturesTest {
         }.exceptionOrNull()
         assertEquals("Insufficient tokens", err?.message)
     }
+
+    @Test
+    fun detectsExpiredAndSoonExpiringJwtTokens() {
+        fun makeJwt(expSec: Long): String {
+            val header = java.util.Base64.getUrlEncoder().withoutPadding()
+                .encodeToString("""{"alg":"HS256","typ":"JWT"}""".toByteArray())
+            val payload = java.util.Base64.getUrlEncoder().withoutPadding()
+                .encodeToString("""{"sub":42,"exp":$expSec}""".toByteArray())
+            return "$header.$payload.sig"
+        }
+
+        val nowMs = 1_800_000_000_000L // 1_800_000_000 sec
+        val nowSec = nowMs / 1_000L
+
+        // 10 minutes remaining -> fresh (not expiring soon)
+        assertFalse(AsuraClient.isJwtExpiringSoon(makeJwt(nowSec + 600), nowMs = nowMs))
+        // 60 seconds remaining (within 120s buffer) -> expiring soon -> proactively refresh!
+        assertTrue(AsuraClient.isJwtExpiringSoon(makeJwt(nowSec + 60), nowMs = nowMs))
+        // Already expired 5 minutes ago -> expired!
+        assertTrue(AsuraClient.isJwtExpiringSoon(makeJwt(nowSec - 300), nowMs = nowMs))
+        // Null / malformed tokens don't crash
+        assertFalse(AsuraClient.isJwtExpiringSoon(null, nowMs = nowMs))
+        assertFalse(AsuraClient.isJwtExpiringSoon("not-a-jwt", nowMs = nowMs))
+    }
 }

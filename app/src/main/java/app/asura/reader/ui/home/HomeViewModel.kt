@@ -50,6 +50,9 @@ class HomeViewModel : ViewModel() {
     val readChaptersBySlug: StateFlow<Map<String, Set<Double>>> = repo.readChaptersBySlug()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
+    val unlockedChaptersBySlug: StateFlow<Map<String, Set<Double>>> = repo.unlockedChaptersBySlug()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
     val popularItems: List<SeriesSummary>
         get() = popularCache[popularPeriod] ?: feed?.popularWeekly.orEmpty()
 
