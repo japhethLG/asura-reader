@@ -21,7 +21,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.MenuBook
@@ -76,6 +85,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import app.asura.reader.data.local.ChapterRow
 import app.asura.reader.data.local.ChapterState
 import app.asura.reader.data.local.SeriesRow
@@ -99,6 +110,12 @@ import app.asura.reader.ui.theme.AsuraSurface
 import app.asura.reader.ui.theme.AsuraSurfaceHigh
 import app.asura.reader.ui.theme.AsuraTextMuted
 import app.asura.reader.ui.theme.AsuraTextSubtle
+import app.asura.reader.ui.theme.StatBlueEnd
+import app.asura.reader.ui.theme.StatBlueStart
+import app.asura.reader.ui.theme.StatGoldEnd
+import app.asura.reader.ui.theme.StatGoldStart
+import app.asura.reader.ui.theme.StatGreenEnd
+import app.asura.reader.ui.theme.StatGreenStart
 import app.asura.reader.util.formatCompactCount
 import app.asura.reader.util.formatCountdown
 import app.asura.reader.util.formatDate
@@ -114,6 +131,8 @@ fun SeriesScreen(
     onBack: () -> Unit,
     onRead: (Long, Double) -> Unit,
     onGenreClick: (String) -> Unit = {},
+    onAuthorClick: (String) -> Unit = {},
+    onArtistClick: (String) -> Unit = {},
 ) {
     val viewModel: SeriesViewModel = appViewModel(key = "series-$routeId-$slug") {
         SeriesViewModel(routeId, slug)
@@ -122,6 +141,7 @@ fun SeriesScreen(
     val allChapters = viewModel.chapters
     val visibleChapters = viewModel.filteredChapters
     val snackbarHostState = remember { SnackbarHostState() }
+    var showCoverViewer by remember { mutableStateOf(false) }
 
     LaunchedEffect(viewModel.notice) {
         val message = viewModel.notice ?: return@LaunchedEffect
@@ -131,9 +151,10 @@ fun SeriesScreen(
 
     ScreenScaffold(
         title = series?.title ?: "Series",
+        purpleHeader = true,
         navigationIcon = {
             IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
             }
         },
         actions = {
@@ -142,12 +163,12 @@ fun SeriesScreen(
                     Icon(
                         imageVector = if (series.followed) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
                         contentDescription = if (series.followed) "Unfollow" else "Follow",
-                        tint = if (series.followed) AsuraPurple else Color.White,
+                        tint = if (series.followed) AsuraGold else Color.White,
                     )
                 }
             }
             IconButton(onClick = viewModel::refresh, enabled = !viewModel.refreshing) {
-                Icon(Icons.Default.Refresh, contentDescription = "Refresh series")
+                Icon(Icons.Default.Refresh, contentDescription = "Refresh series", tint = Color.White)
             }
         },
     ) { padding ->
@@ -181,7 +202,10 @@ fun SeriesScreen(
                         onSelectFilter = viewModel::selectChapterFilter,
                         onRead = { target -> onRead(series.id, target) },
                         onToggleFollow = viewModel::toggleFollow,
+                        onCoverClick = { showCoverViewer = true },
                         onGenreClick = onGenreClick,
+                        onAuthorClick = onAuthorClick,
+                        onArtistClick = onArtistClick,
                         onDownloadAll = viewModel::downloadAll,
                         onDownloadUnread = viewModel::downloadUnread,
                         onDownloadNext = viewModel::downloadNext,
@@ -199,6 +223,14 @@ fun SeriesScreen(
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
+    }
+
+    if (showCoverViewer && series != null) {
+        FullscreenCoverViewer(
+            url = series.cover,
+            title = series.title,
+            onDismiss = { showCoverViewer = false },
+        )
     }
 }
 
@@ -220,7 +252,10 @@ private fun SeriesBody(
     onSelectFilter: (SeriesViewModel.ChapterFilter) -> Unit,
     onRead: (Double) -> Unit,
     onToggleFollow: () -> Unit,
+    onCoverClick: () -> Unit,
     onGenreClick: (String) -> Unit,
+    onAuthorClick: (String) -> Unit,
+    onArtistClick: (String) -> Unit,
     onDownloadAll: () -> Unit,
     onDownloadUnread: () -> Unit,
     onDownloadNext: (Int) -> Unit,
@@ -246,7 +281,10 @@ private fun SeriesBody(
                 latestChapter = latestChapter,
                 onRead = onRead,
                 onToggleFollow = onToggleFollow,
+                onCoverClick = onCoverClick,
                 onGenreClick = onGenreClick,
+                onAuthorClick = onAuthorClick,
+                onArtistClick = onArtistClick,
                 onDownloadAll = onDownloadAll,
                 onDownloadUnread = onDownloadUnread,
                 onDownloadNext = onDownloadNext,
@@ -412,7 +450,10 @@ private fun SeriesHeader(
     latestChapter: Double?,
     onRead: (Double) -> Unit,
     onToggleFollow: () -> Unit,
+    onCoverClick: () -> Unit,
     onGenreClick: (String) -> Unit,
+    onAuthorClick: (String) -> Unit,
+    onArtistClick: (String) -> Unit,
     onDownloadAll: () -> Unit,
     onDownloadUnread: () -> Unit,
     onDownloadNext: (Int) -> Unit,
@@ -422,158 +463,144 @@ private fun SeriesHeader(
     var altTitlesExpanded by remember { mutableStateOf(false) }
     var downloadMenuOpen by remember { mutableStateOf(false) }
     val description = remember(series.description) { stripHtml(series.description) }
+    val backdropUrl = series.banner.ifBlank { series.cover }
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        // Blurred hero backdrop like asurascans.com/comics/<slug>
+        // Website-exact centered mobile hero over blurred banner fading into #13111A
         Box(modifier = Modifier.fillMaxWidth()) {
             Cover(
-                url = series.cover,
+                url = backdropUrl,
                 modifier = Modifier
-                    .matchParentSize()
-                    .blur(24.dp)
-                    .alpha(0.32f),
+                    .fillMaxWidth()
+                    .height(340.dp)
+                    .blur(12.dp)
+                    .alpha(0.5f),
             )
             Box(
                 modifier = Modifier
-                    .matchParentSize()
+                    .fillMaxWidth()
+                    .height(340.dp)
+                    .background(Color.Black.copy(alpha = 0.45f)),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(340.dp)
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(
-                                AsuraBg.copy(alpha = 0.35f),
-                                AsuraBg.copy(alpha = 0.85f),
-                                AsuraBg,
-                            ),
+                            0f to Color.Transparent,
+                            0.42f to Color.Transparent,
+                            1f to AsuraBg,
                         ),
                     ),
             )
 
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
-                Row(verticalAlignment = Alignment.Top) {
-                    Box(
-                        modifier = Modifier
-                            .width(118.dp)
-                            .aspectRatio(2f / 3f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(10.dp)),
-                    ) {
-                        Cover(
-                            url = series.cover,
-                            modifier = Modifier.fillMaxSize(),
-                            contentDescription = series.title,
-                        )
-                        TypeBadge(
-                            type = series.type,
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(6.dp),
-                        )
-                        if (series.popularityRank > 0) {
-                            Text(
-                                text = "RANK #${series.popularityRank}",
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .fillMaxWidth()
-                                    .background(AsuraPurple.copy(alpha = 0.92f))
-                                    .padding(vertical = 3.dp),
-                                color = Color.White,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.width(14.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 20.dp, bottom = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                // Large centered 176dp cover (tap opens Fullscreen Cover Viewer like asurascans.com)
+                Box(
+                    modifier = Modifier
+                        .width(176.dp)
+                        .aspectRatio(2f / 3f)
+                        .shadow(20.dp, RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(8.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(8.dp))
+                        .clickable(onClick = onCoverClick),
+                ) {
+                    Cover(
+                        url = series.cover,
+                        modifier = Modifier.fillMaxSize(),
+                        contentDescription = series.title,
+                    )
+                    if (series.popularityRank > 0) {
                         Text(
-                            text = series.title,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.ExtraBold,
+                            text = "RANK #${series.popularityRank}",
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .background(AsuraPurple.copy(alpha = 0.92f))
+                                .padding(vertical = 3.dp),
                             color = Color.White,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            textAlign = TextAlign.Center,
                         )
-                        Spacer(Modifier.height(6.dp))
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            StatusBadge(series.status)
-                            if (downloadedCount > 0) {
-                                Tag(
-                                    text = "$downloadedCount offline",
-                                    containerColor = AsuraPurple.copy(alpha = 0.24f),
-                                    contentColor = AsuraAccent,
-                                )
-                            }
-                        }
-
-                        if (series.author.isNotBlank()) {
-                            Spacer(Modifier.height(8.dp))
-                            MetaLine(label = "Author", value = series.author)
-                        }
-                        if (series.artist.isNotBlank() && !series.artist.equals(series.author, ignoreCase = true)) {
-                            Spacer(Modifier.height(2.dp))
-                            MetaLine(label = "Artist", value = series.artist)
-                        }
-
-                        if (series.altTitles.isNotBlank()) {
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = series.altTitles,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = AsuraTextSubtle,
-                                maxLines = if (altTitlesExpanded) Int.MAX_VALUE else 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .combinedClickable(onClick = { altTitlesExpanded = !altTitlesExpanded }),
-                            )
-                        }
                     }
                 }
 
                 Spacer(Modifier.height(14.dp))
 
-                // 3-Column Stats Bar (matching asurascans.com Rating | Chapters | Bookmarks)
+                Text(
+                    text = series.title,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White,
+                    textAlign = TextAlign.Center,
+                )
+
+                if (series.altTitles.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = series.altTitles,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AsuraTextSubtle,
+                        textAlign = TextAlign.Center,
+                        maxLines = if (altTitlesExpanded) Int.MAX_VALUE else 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable { altTitlesExpanded = !altTitlesExpanded }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                // Exact 3-column colored gradient stats bar (`bg-white/5`)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(AsuraSurface.copy(alpha = 0.92f))
-                        .border(1.dp, AsuraOutline, RoundedCornerShape(10.dp))
-                        .padding(vertical = 10.dp),
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.White.copy(alpha = 0.05f))
+                        .padding(vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    StatCell(
+                    GradientStatCell(
                         icon = Icons.Default.Star,
-                        iconTint = AsuraGold,
+                        iconTint = StatGoldEnd,
                         value = formatRating(series.rating),
                         label = "Rating",
+                        gradient = listOf(StatGoldStart, StatGoldEnd),
                         modifier = Modifier.weight(1f),
                     )
                     StatDivider()
-                    StatCell(
+                    GradientStatCell(
                         icon = Icons.AutoMirrored.Filled.MenuBook,
-                        iconTint = AsuraAccent,
+                        iconTint = StatGreenStart,
                         value = chapterCount.toString(),
                         label = "Chapters",
+                        gradient = listOf(StatGreenStart, StatGreenEnd),
                         modifier = Modifier.weight(1f),
                     )
                     StatDivider()
-                    StatCell(
+                    GradientStatCell(
                         icon = Icons.Default.Bookmark,
-                        iconTint = AsuraPurple,
+                        iconTint = StatBlueEnd,
                         value = if (series.bookmarkCount > 0) formatCompactCount(series.bookmarkCount) else "—",
                         label = "Bookmarks",
+                        gradient = listOf(StatBlueStart, StatBlueEnd),
                         modifier = Modifier.weight(1f),
                     )
                 }
 
                 Spacer(Modifier.height(12.dp))
 
-                // Primary CTA row: Continue/First + Quick Jump (Latest or First)
+                // Primary CTA row: First Chapter / Continue + Latest Chapter
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val primaryTarget = continueChapter ?: firstChapter
                     Button(
@@ -632,7 +659,7 @@ private fun SeriesHeader(
                         shape = RoundedCornerShape(8.dp),
                         colors = if (series.followed) {
                             ButtonDefaults.outlinedButtonColors(
-                                containerColor = AsuraPurple.copy(alpha = 0.2f),
+                                containerColor = AsuraPurple.copy(alpha = 0.22f),
                                 contentColor = Color.White,
                             )
                         } else {
@@ -657,7 +684,11 @@ private fun SeriesHeader(
                         ) {
                             Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Download", maxLines = 1)
+                            Text(
+                                if (downloadedCount > 0) "Offline ($downloadedCount)" else "Download",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                         DropdownMenu(
                             expanded = downloadMenuOpen,
@@ -708,8 +739,49 @@ private fun SeriesHeader(
             }
         }
 
-        // Clickable Genres + Synopsis Card
-        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+        // Website-exact Status/Type 2-column boxes, Clickable Creators, Genres & Synopsis
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (series.status.isNotBlank() || series.type.isNotBlank()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    InfoPillCard(
+                        label = "Status",
+                        value = series.status.replaceFirstChar { it.uppercase() }.ifBlank { "—" },
+                        dotColor = Color(0xFFA78BFA),
+                        valueColor = Color(0xFFA78BFA),
+                        modifier = Modifier.weight(1f),
+                    )
+                    InfoPillCard(
+                        label = "Type",
+                        value = series.type.uppercase().ifBlank { "—" },
+                        dotColor = AsuraPurple,
+                        valueColor = AsuraPurple,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
+            if (series.author.isNotBlank() || series.artist.isNotBlank()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (series.author.isNotBlank()) {
+                        CreatorRow(
+                            label = "Author",
+                            value = series.author,
+                            onClick = { onAuthorClick(series.author) },
+                        )
+                    }
+                    if (series.artist.isNotBlank()) {
+                        CreatorRow(
+                            label = "Artist",
+                            value = series.artist,
+                            onClick = { onArtistClick(series.artist) },
+                        )
+                    }
+                }
+            }
+
             if (series.genres.isNotEmpty()) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -718,22 +790,21 @@ private fun SeriesHeader(
                     series.genres.forEach { genre ->
                         Tag(
                             text = genre,
-                            containerColor = AsuraSurface,
+                            containerColor = Color.White.copy(alpha = 0.05f),
                             contentColor = AsuraTextMuted,
                             onClick = { onGenreClick(genre) },
                         )
                     }
                 }
-                Spacer(Modifier.height(10.dp))
             }
 
             if (description.isNotBlank()) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .background(AsuraSurface)
-                        .border(1.dp, AsuraOutline, RoundedCornerShape(10.dp))
+                        .border(1.dp, AsuraOutline, RoundedCornerShape(8.dp))
                         .padding(12.dp),
                 ) {
                     Text(
@@ -770,18 +841,53 @@ private fun SeriesHeader(
 }
 
 @Composable
-private fun MetaLine(label: String, value: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            text = "$label: ",
-            style = MaterialTheme.typography.labelSmall,
-            color = AsuraTextSubtle,
-        )
+private fun InfoPillCard(
+    label: String,
+    value: String,
+    dotColor: Color,
+    valueColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(AsuraSurface)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Text(text = label, fontSize = 11.sp, color = Color.White.copy(alpha = 0.5f))
+        Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(modifier = Modifier.size(8.dp).background(dotColor, CircleShape))
+            Text(
+                text = value,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = valueColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CreatorRow(label: String, value: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(6.dp))
+            .background(AsuraSurface)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text = label, fontSize = 12.sp, color = Color.White.copy(alpha = 0.5f))
+        Spacer(Modifier.weight(1f))
         Text(
             text = value,
-            style = MaterialTheme.typography.labelSmall,
-            color = AsuraTextMuted,
+            fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
+            color = Color.White,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -789,11 +895,12 @@ private fun MetaLine(label: String, value: String) {
 }
 
 @Composable
-private fun StatCell(
+private fun GradientStatCell(
     icon: ImageVector,
     iconTint: Color,
     value: String,
     label: String,
+    gradient: List<Color>,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -804,13 +911,15 @@ private fun StatCell(
             Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(16.dp))
             Text(
                 text = value,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.ExtraBold,
-                color = Color.White,
+                style = TextStyle(
+                    brush = Brush.verticalGradient(gradient),
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                ),
             )
         }
-        Spacer(Modifier.height(2.dp))
-        Text(text = label, fontSize = 11.sp, color = AsuraTextSubtle)
+        Spacer(Modifier.height(3.dp))
+        Text(text = label, fontSize = 11.sp, color = Color.White.copy(alpha = 0.6f))
     }
 }
 
@@ -819,9 +928,44 @@ private fun StatDivider() {
     Box(
         modifier = Modifier
             .width(1.dp)
-            .height(28.dp)
-            .background(AsuraOutline),
+            .height(32.dp)
+            .background(Color.White.copy(alpha = 0.1f)),
     )
+}
+
+/** Website-style fullscreen cover lightbox (`#cover-viewer bg-black/95`). */
+@Composable
+private fun FullscreenCoverViewer(url: String, title: String, onDismiss: () -> Unit) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.95f))
+                .clickable(onClick = onDismiss)
+                .padding(20.dp),
+        ) {
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .background(Color.White.copy(alpha = 0.12f), CircleShape),
+            ) {
+                Icon(Icons.Default.Close, contentDescription = "Close cover", tint = Color.White)
+            }
+            AsyncImage(
+                model = ImageRequest.Builder(LocalContext.current).data(url).crossfade(true).build(),
+                contentDescription = title,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(8.dp)),
+            )
+        }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)

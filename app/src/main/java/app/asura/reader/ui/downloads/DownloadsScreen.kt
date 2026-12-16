@@ -79,7 +79,7 @@ fun DownloadsScreen(onOpenSeries: (Long) -> Unit, onBrowse: () -> Unit) {
     val totalDownloadBytes = viewModel.seriesBytes.values.sum()
     val hasFailed = active.any { it.state == ChapterState.FAILED }
 
-    ScreenScaffold(title = "Downloads") { padding ->
+    ScreenScaffold(title = "Downloads", purpleHeader = true, showLogo = true) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             if (active.isEmpty() && series.isEmpty() && viewModel.cacheBytes == 0L) {
                 EmptyState(

@@ -99,17 +99,19 @@ fun LibraryScreen(
 
     ScreenScaffold(
         title = "Library",
+        purpleHeader = true,
+        showLogo = true,
         actions = {
             if (rawItems.isNotEmpty()) {
                 IconButton(onClick = viewModel::refreshAll, enabled = !viewModel.refreshing) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Check for new chapters")
+                    Icon(Icons.Default.Refresh, contentDescription = "Check for new chapters", tint = Color.White)
                 }
             }
             IconButton(onClick = onCheckUpdates) {
                 Icon(
                     imageVector = Icons.Default.SystemUpdate,
                     contentDescription = "Check for updates",
-                    tint = if (hasUpdate) AsuraPurple else AsuraTextSubtle,
+                    tint = if (hasUpdate) app.asura.reader.ui.theme.AsuraGold else Color.White.copy(alpha = 0.88f),
                 )
             }
         },

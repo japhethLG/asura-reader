@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -113,9 +114,11 @@ import app.asura.reader.data.local.ReadingWidth
 import app.asura.reader.data.reader.Tile
 import app.asura.reader.data.reader.TileCache
 import app.asura.reader.data.reader.Tiles
+import app.asura.reader.data.remote.SeriesSummary
 import app.asura.reader.data.remote.chapterKey
 import app.asura.reader.data.remote.chapterLabel
 import app.asura.reader.ui.common.AsuraSegmentedTabs
+import app.asura.reader.ui.common.TrendingSeriesCard
 import app.asura.reader.ui.common.appViewModel
 import app.asura.reader.ui.theme.AsuraAccent
 import app.asura.reader.ui.theme.AsuraBg
@@ -150,6 +153,7 @@ fun ReaderScreen(
     number: Double,
     onBack: () -> Unit,
     onNavigate: (Double) -> Unit,
+    onOpenSeries: (String) -> Unit = {},
 ) {
     val viewModel: ReaderViewModel = appViewModel(key = "reader-$seriesId-$number") {
         ReaderViewModel(seriesId, number)
@@ -430,9 +434,11 @@ fun ReaderScreen(
                                 currentNumber = number,
                                 previous = viewModel.previous,
                                 next = viewModel.next,
+                                recommended = viewModel.recommended,
                                 onPrev = { viewModel.previous?.let { onNavigate(it.number) } },
                                 onNext = { viewModel.next?.let { if (!it.isPremium) onNavigate(it.number) } },
                                 onSeries = onBack,
+                                onOpenRecommended = onOpenSeries,
                             )
                         }
                     }
@@ -725,9 +731,11 @@ private fun EndOfChapterFooter(
     currentNumber: Double,
     previous: ChapterRow?,
     next: ChapterRow?,
+    recommended: List<SeriesSummary>,
     onPrev: () -> Unit,
     onNext: () -> Unit,
     onSeries: () -> Unit,
+    onOpenRecommended: (String) -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -836,6 +844,30 @@ private fun EndOfChapterFooter(
                 shape = RoundedCornerShape(8.dp),
             ) {
                 Text("Series Page")
+            }
+        }
+
+        if (recommended.isNotEmpty()) {
+            Spacer(Modifier.height(24.dp))
+            Text(
+                text = "Recommended Series",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(10.dp))
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                items(recommended, key = { "rec-${it.id}" }) { rec ->
+                    TrendingSeriesCard(
+                        summary = rec,
+                        onClick = { onOpenRecommended(rec.slug) },
+                        modifier = Modifier.width(114.dp),
+                    )
+                }
             }
         }
 

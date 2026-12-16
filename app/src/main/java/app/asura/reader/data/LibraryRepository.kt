@@ -36,6 +36,7 @@ data class ReaderContent(
     val pages: List<ReaderPage>,
     val chapters: List<ChapterRow>,
     val offline: Boolean,
+    val recommended: List<SeriesSummary> = emptyList(),
 )
 
 class LibraryRepository(
@@ -179,6 +180,7 @@ class LibraryRepository(
                 },
                 chapters = chapters,
                 offline = false,
+                recommended = detail.recommended,
             )
         }
 

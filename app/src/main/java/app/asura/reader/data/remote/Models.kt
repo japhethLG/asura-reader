@@ -59,6 +59,8 @@ data class HomeFeed(
 data class BrowseFilter(
     val query: String = "",
     val genres: Set<String> = emptySet(),
+    val author: String = "",
+    val artist: String = "",
     val status: String = "all",
     val type: String = "all",
     val sort: String = "latest",
@@ -67,6 +69,8 @@ data class BrowseFilter(
 ) {
     val activeFilterCount: Int
         get() = genres.size +
+            (if (author.isNotBlank()) 1 else 0) +
+            (if (artist.isNotBlank()) 1 else 0) +
             (if (status != "all") 1 else 0) +
             (if (type != "all") 1 else 0) +
             (if (minChapters != null && minChapters > 0) 1 else 0)
@@ -100,6 +104,7 @@ data class SeriesDetail(
     val alternativeTitles: String = "",
     val popularityRank: Int = 0,
     val bookmarkCount: Long = 0L,
+    val banner: String = "",
 )
 
 data class PageRef(
@@ -116,6 +121,7 @@ data class ChapterDetail(
     val locked: Boolean,
     val chapterTitle: String? = null,
     val unlockTime: String? = null,
+    val recommended: List<SeriesSummary> = emptyList(),
 )
 
 data class BrowsePage(

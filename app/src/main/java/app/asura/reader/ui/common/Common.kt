@@ -46,6 +46,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.asura.reader.data.remote.AsuraClient
 import app.asura.reader.ui.theme.AsuraBg
 import app.asura.reader.ui.theme.AsuraGold
 import app.asura.reader.ui.theme.AsuraOutline
@@ -309,9 +310,27 @@ fun EmptyState(
     }
 }
 
+/** Circular official Asura Scans emblem loaded from the site. */
+@Composable
+fun AsuraSiteLogo(modifier: Modifier = Modifier) {
+    AsyncImage(
+        model = ImageRequest.Builder(LocalContext.current)
+            .data(AsuraClient.SITE_LOGO_URL)
+            .crossfade(true)
+            .build(),
+        contentDescription = "Asura Scans",
+        contentScale = ContentScale.Crop,
+        placeholder = ColorPainter(Color.Black.copy(alpha = 0.25f)),
+        error = ColorPainter(Color.Black.copy(alpha = 0.25f)),
+        modifier = modifier
+            .size(36.dp)
+            .clip(CircleShape),
+    )
+}
+
 /**
- * Standard screen frame. Insets are left to the app bar and to the outer scaffold, which
- * owns the bottom navigation, so this one contributes no window insets of its own.
+ * Standard screen frame. Top-level screens use the iconic solid purple `#913FE2` website
+ * header bar with the circular Asura emblem; detail screens can pass `purpleHeader = false`.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -320,6 +339,8 @@ fun ScreenScaffold(
     navigationIcon: @Composable () -> Unit = {},
     actions: @Composable RowScope.() -> Unit = {},
     titleContent: (@Composable () -> Unit)? = null,
+    purpleHeader: Boolean = true,
+    showLogo: Boolean = false,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     Scaffold(
@@ -327,7 +348,7 @@ fun ScreenScaffold(
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = AsuraSurface,
+                    containerColor = if (purpleHeader) AsuraPurple else AsuraSurface,
                     titleContentColor = Color.White,
                     navigationIconContentColor = Color.White,
                     actionIconContentColor = Color.White,
@@ -336,12 +357,18 @@ fun ScreenScaffold(
                     if (titleContent != null) {
                         titleContent()
                     } else {
-                        Text(
-                            text = title,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            fontWeight = FontWeight.Bold,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (showLogo) AsuraSiteLogo()
+                            Text(
+                                text = title,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
                     }
                 },
                 navigationIcon = navigationIcon,

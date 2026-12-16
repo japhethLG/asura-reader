@@ -16,10 +16,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** One-shot navigation intent when opening Browse from Home or a Series genre chip. */
+/** One-shot navigation intent when opening Browse from Home or a Series page. */
 data class BrowsePreset(
     val sort: String? = null,
     val genreName: String? = null,
+    val author: String? = null,
+    val artist: String? = null,
     val focusSearch: Boolean = false,
 )
 
@@ -96,6 +98,8 @@ class BrowseViewModel : ViewModel() {
         val updated = BrowseFilter(
             query = "",
             genres = if (genreSlug != null) setOf(genreSlug) else emptySet(),
+            author = preset.author.orEmpty(),
+            artist = preset.artist.orEmpty(),
             status = "all",
             type = "all",
             sort = sortOption?.param ?: "latest",
@@ -167,9 +171,33 @@ class BrowseViewModel : ViewModel() {
         reload()
     }
 
+    fun selectStatus(value: String) {
+        if (filter.status == value) return
+        filter = filter.copy(status = value)
+        reload()
+    }
+
+    fun selectType(value: String) {
+        if (filter.type == value) return
+        filter = filter.copy(type = value)
+        reload()
+    }
+
+    fun clearAuthor() {
+        filter = filter.copy(author = "")
+        reload()
+    }
+
+    fun clearArtist() {
+        filter = filter.copy(artist = "")
+        reload()
+    }
+
     fun clearAllFilters() {
         filter = filter.copy(
             genres = emptySet(),
+            author = "",
+            artist = "",
             status = "all",
             type = "all",
             minChapters = null,

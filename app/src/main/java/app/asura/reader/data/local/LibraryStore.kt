@@ -34,6 +34,7 @@ data class SeriesRow(
     val altTitles: String = "",
     val popularityRank: Int = 0,
     val bookmarkCount: Long = 0L,
+    val banner: String = "",
 )
 
 data class ChapterRow(
@@ -150,6 +151,7 @@ class LibraryStore(context: Context) {
             put("alt_titles", detail.alternativeTitles)
             put("popularity_rank", detail.popularityRank)
             put("bookmark_count", detail.bookmarkCount)
+            put("banner", detail.banner.ifBlank { existing?.banner ?: "" })
         }
 
         write.beginTransaction()
@@ -533,6 +535,7 @@ class LibraryStore(context: Context) {
         altTitles = getString(getColumnIndexOrThrow("alt_titles")) ?: "",
         popularityRank = getInt(getColumnIndexOrThrow("popularity_rank")),
         bookmarkCount = getLong(getColumnIndexOrThrow("bookmark_count")),
+        banner = getString(getColumnIndexOrThrow("banner")) ?: "",
     )
 
     private fun Cursor.toChapter(): ChapterRow = ChapterRow(

@@ -254,6 +254,12 @@ fun AppNav() {
                     onGenreClick = { genreName ->
                         openBrowseWith(BrowsePreset(genreName = genreName))
                     },
+                    onAuthorClick = { author ->
+                        openBrowseWith(BrowsePreset(author = author))
+                    },
+                    onArtistClick = { artist ->
+                        openBrowseWith(BrowsePreset(artist = artist))
+                    },
                 )
             }
 
@@ -276,6 +282,9 @@ fun AppNav() {
                         nav.navigate(Routes.reader(seriesId, next)) {
                             popUpTo(Routes.READER) { inclusive = true }
                         }
+                    },
+                    onOpenSeries = { recSlug ->
+                        nav.navigate(Routes.series(0L, recSlug))
                     },
                 )
             }

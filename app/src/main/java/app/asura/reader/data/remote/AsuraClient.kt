@@ -83,6 +83,12 @@ class AsuraClient(
             if (filter.genres.isNotEmpty()) {
                 append("&genres=").append(URLEncoder.encode(filter.genres.joinToString(","), "UTF-8"))
             }
+            if (filter.author.isNotBlank()) {
+                append("&author=").append(URLEncoder.encode(filter.author.trim(), "UTF-8"))
+            }
+            if (filter.artist.isNotBlank()) {
+                append("&artist=").append(URLEncoder.encode(filter.artist.trim(), "UTF-8"))
+            }
             if (filter.status != "all") {
                 append("&status=").append(URLEncoder.encode(filter.status, "UTF-8"))
             }
@@ -137,6 +143,7 @@ class AsuraClient(
         }
         val publicUrl = listing.string("publicUrl").ifBlank { "/comics/$slug" }
         val resolvedSlug = publicUrl.substringAfterLast('/').ifBlank { slug }
+        val banner = BANNER_REGEX.find(html)?.value ?: ""
 
         return SeriesDetail(
             id = meta.number("seriesId").toLong(),
@@ -154,6 +161,7 @@ class AsuraClient(
             alternativeTitles = meta.string("alternativeTitles"),
             popularityRank = meta.number("popularityRank").toInt(),
             bookmarkCount = meta.number("bookmarkCount").toLong(),
+            banner = banner,
         )
     }
 
@@ -178,6 +186,8 @@ class AsuraClient(
 
         val chapters = props.array("chapterList").orEmpty()
             .mapNotNull { it.asObject()?.toChapterRef() }
+        val recommended = props.array("recommendedSeries").orEmpty()
+            .mapNotNull { it.asObject()?.toSummary() }
 
         return ChapterDetail(
             id = props.number("chapterId").toLong(),
@@ -187,6 +197,7 @@ class AsuraClient(
             locked = props.bool("isLocked"),
             chapterTitle = props.string("chapterTitle").takeIf { it.isNotBlank() },
             unlockTime = props.string("unlockTime").takeIf { it.isNotBlank() },
+            recommended = recommended,
         )
     }
 
@@ -241,6 +252,9 @@ class AsuraClient(
     private fun JsonObject.toChapterRef(): ChapterRef = parseChapterRef(this)
 
     companion object {
+
+        const val SITE_LOGO_URL = "https://asurascans.com/images/logo.webp"
+        private val BANNER_REGEX = Regex("https://cdn\\.asurascans\\.com/asura-images/banners/[^\"'\\s>]+")
 
         /**
          * Decodes the homepage SSR Astro islands into a structured [HomeFeed].

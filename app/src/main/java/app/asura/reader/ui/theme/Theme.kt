@@ -11,13 +11,24 @@ val AsuraPurpleLight = Color(0xFFA855F7)  // --asura-primary-light
 val AsuraPurpleDark = Color(0xFF7C3AED)   // --asura-primary-dark
 val AsuraAccent = Color(0xFFC4B5FD)       // --asura-accent
 val AsuraBg = Color(0xFF13111A)           // --asura-bg
-val AsuraSurface = Color(0xFF1C1924)      // ChapterList / Reader panels
+val AsuraSection = Color(0xFF1D1B22)      // TrendingSection / LatestUpdates / PopularSidebar
+val AsuraSurface = Color(0xFF1C1924)      // ChapterList / Series cards / Reader panels
 val AsuraCard = Color(0xFF22202B)         // --asura-container elevated
 val AsuraSurfaceHigh = Color(0xFF2B2738)  // inputs / chips / pressed
 val AsuraOutline = Color(0xFF312F40)      // --asura-container-border
+val AsuraBrowseGradStart = Color(0xFF1A0E28)
+val AsuraBrowseGradEnd = Color(0xFF2A1046)
 val AsuraText = Color(0xFFFFFFFF)         // --asura-text
 val AsuraTextMuted = Color(0xFFCCCCCC)    // --asura-text-muted
 val AsuraTextSubtle = Color(0xFF999999)   // --asura-text-subtle
+
+// Exact Series stats text gradients from asurascans.com
+val StatGoldStart = Color(0xFFFFDA6E)
+val StatGoldEnd = Color(0xFFFFC414)
+val StatGreenStart = Color(0xFF48C855)
+val StatGreenEnd = Color(0xFFC6FFAB)
+val StatBlueStart = Color(0xFF4857FF)
+val StatBlueEnd = Color(0xFF707CFE)
 
 // Content type pills
 val AsuraManhwa = Color(0xFFA12E24)

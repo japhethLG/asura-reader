@@ -10,6 +10,7 @@ import app.asura.reader.data.ReaderPage
 import app.asura.reader.data.local.ChapterRow
 import app.asura.reader.data.local.ReaderSettings
 import app.asura.reader.data.reader.Tiles
+import app.asura.reader.data.remote.SeriesSummary
 import app.asura.reader.data.remote.chapterKey
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
@@ -65,6 +66,8 @@ class ReaderViewModel(
         private set
     var chapters by mutableStateOf<List<ChapterRow>>(emptyList())
         private set
+    var recommended by mutableStateOf<List<SeriesSummary>>(emptyList())
+        private set
     var seriesTitle by mutableStateOf("")
         private set
     var chapterTitle by mutableStateOf<String?>(null)
@@ -111,6 +114,7 @@ class ReaderViewModel(
                 .onSuccess { content ->
                     pages = localize(content.pages)
                     chapters = content.chapters
+                    recommended = content.recommended
                     offline = content.offline
 
                     val saved = withContext(Dispatchers.IO) { store.progress(seriesId) }
