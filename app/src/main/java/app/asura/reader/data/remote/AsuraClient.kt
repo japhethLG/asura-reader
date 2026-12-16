@@ -383,15 +383,63 @@ class AsuraClient(
         return array.mapNotNull { (it as? JsonObject)?.let(::parseCommentItem) }
     }
 
-    fun postComment(target: CommentTarget, content: String, parentId: Long? = null): CommentItem {
+    fun postComment(
+        target: CommentTarget,
+        content: String,
+        parentId: Long? = null,
+        gifUrl: String? = null,
+        imageUrl: String? = null,
+    ): CommentItem {
+        val media = buildList {
+            gifUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
+            imageUrl?.takeIf { it.isNotBlank() && it !in this }?.let { add(it) }
+        }
         val body = buildJsonObject {
             put("content", content.trim())
             if (parentId != null && parentId > 0L) put("parent_id", parentId)
+            if (media.isNotEmpty()) {
+                put("media_urls", JsonArray(media.map { JsonPrimitive(it) }))
+            }
+            gifUrl?.takeIf { it.isNotBlank() }?.let { put("gif_url", it) }
+            imageUrl?.takeIf { it.isNotBlank() }?.let { put("image_url", it) }
         }.toString()
         val raw = authedMutation("POST", "$base/api/${target.apiSegment}/${target.id}/comments", body)
         val root = json.parseToJsonElement(raw).jsonObject
         val obj = root.obj("data") ?: root
         return parseCommentItem(obj)
+    }
+
+    /** Uploads a JPEG/PNG/GIF/WebP image for attachment to a comment. Returns the hosted CDN URL. */
+    fun uploadCommentImage(bytes: ByteArray, fileName: String, mimeType: String): String {
+        val mediaType = mimeType.ifBlank { "image/jpeg" }.toMediaType()
+        val form = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("image", fileName.ifBlank { "upload.jpg" }, bytes.toRequestBody(mediaType))
+            .build()
+        val raw = authedRequest("POST", "$base/api/comments/upload-image", form)
+        val root = json.parseToJsonElement(raw).jsonObject
+        val url = root.obj("data")?.string("url").orEmpty().ifBlank { root.string("url") }
+        if (url.isBlank()) throw IOException("Upload succeeded without returning an image URL.")
+        return url
+    }
+
+    /** Searches Asura's GIF library (empty query returns trending GIFs). */
+    fun searchGifs(query: String = "", offset: Int = 0, limit: Int = 24): List<GifItem> {
+        val params = buildString {
+            append("limit=").append(limit).append("&offset=").append(offset)
+            val q = query.trim()
+            if (q.isNotBlank()) append("&q=").append(URLEncoder.encode(q, "UTF-8"))
+        }
+        return parseGifList(get("$base/api/gifs/search?$params"))
+    }
+
+    /** Returns the signed-in user's favorited GIFs. */
+    fun favoriteGifs(limit: Int = 100): List<GifItem> =
+        parseGifList(get("$base/api/gifs/favorites?limit=$limit"))
+
+    /** Adds or removes a GIF from the user's favorites. */
+    fun setFavoriteGif(sourceUrl: String, favorite: Boolean) {
+        val body = buildJsonObject { put("source_url", sourceUrl) }.toString()
+        authedMutation(if (favorite) "POST" else "DELETE", "$base/api/gifs/favorite", body)
     }
 
     fun editComment(commentId: Long, content: String): CommentItem? {
@@ -814,6 +862,17 @@ class AsuraClient(
             val vote = (obj["user_vote"] as? JsonPrimitive)?.intOrNull?.takeIf { it == 1 || it == -1 }
             val replies = obj.array("replies").orEmpty()
                 .mapNotNull { (it as? JsonObject)?.let(::parseCommentItem) }
+            val mediaUrls = LinkedHashSet<String>()
+            obj.array("media_urls").orEmpty().forEach { el ->
+                val url = when (el) {
+                    is JsonPrimitive -> el.content.trim()
+                    is JsonObject -> el.string("url").trim()
+                    else -> ""
+                }
+                if (url.startsWith("http")) mediaUrls.add(url)
+            }
+            obj.string("gif_url").trim().takeIf { it.startsWith("http") }?.let { mediaUrls.add(it) }
+            obj.string("image_url").trim().takeIf { it.startsWith("http") }?.let { mediaUrls.add(it) }
             return CommentItem(
                 id = obj.number("id").toLong(),
                 content = obj.string("content"),
@@ -826,7 +885,25 @@ class AsuraClient(
                 replyCount = maxOf(obj.number("reply_count").toInt(), replies.size),
                 user = user,
                 replies = replies,
+                mediaUrls = mediaUrls.toList(),
             )
+        }
+
+        fun parseGifList(rawJson: String): List<GifItem> {
+            val root = companionJson.parseToJsonElement(rawJson).jsonObject
+            val data = root.obj("data") ?: root
+            val arr = data.array("results") ?: data.array("favorites") ?: root.array("data") ?: emptyList()
+            return arr.mapNotNull { el ->
+                val o = el as? JsonObject ?: return@mapNotNull null
+                val url = o.string("url").ifBlank { o.string("source_url") }
+                if (url.isBlank()) return@mapNotNull null
+                GifItem(
+                    id = o.number("id").toLong(),
+                    url = url,
+                    thumbnailUrl = o.string("thumbnail_url").ifBlank { url },
+                    title = o.string("title"),
+                )
+            }
         }
 
         fun parseAuthRefresh(rawJson: String, fallbackRefresh: String = ""): AccountSession {

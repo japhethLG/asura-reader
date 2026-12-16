@@ -1,5 +1,10 @@
 package app.asura.reader.ui.common
 
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,6 +14,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -16,18 +23,27 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.GifBox
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.Button
@@ -42,6 +58,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -63,10 +80,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.asura.reader.data.Graph
 import app.asura.reader.data.remote.CommentItem
 import app.asura.reader.data.remote.CommentTarget
+import app.asura.reader.data.remote.GifItem
 import app.asura.reader.ui.theme.AsuraAccent
 import app.asura.reader.ui.theme.AsuraBg
 import app.asura.reader.ui.theme.AsuraDropped
@@ -80,7 +100,10 @@ import app.asura.reader.ui.theme.AsuraTextSubtle
 import app.asura.reader.util.formatRelativeTime
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class CommentSort(val label: String, val param: String) {
     Top("Top", "top"),
@@ -157,11 +180,17 @@ class CommentsController(private val target: CommentTarget) {
         loadingReplies = loadingReplies - commentId
     }
 
-    suspend fun post(content: String, parentId: Long? = null): Boolean {
+    suspend fun post(
+        content: String,
+        parentId: Long? = null,
+        gifUrl: String? = null,
+        imageUrl: String? = null,
+    ): Boolean {
         val text = content.trim()
-        if (text.isBlank() || posting) return false
+        val hasMedia = !gifUrl.isNullOrBlank() || !imageUrl.isNullOrBlank()
+        if ((text.isBlank() && !hasMedia) || posting) return false
         posting = true
-        val result = runCatching { Graph.repo.postComment(target, text, parentId) }
+        val result = runCatching { Graph.repo.postComment(target, text, parentId, gifUrl, imageUrl) }
         posting = false
         return result.fold(
             onSuccess = { created ->
@@ -336,9 +365,11 @@ fun CommentsBottomSheet(
                 onTextChange = { composerText = it },
                 posting = controller.posting,
                 placeholder = "Add a comment…",
-                onSubmit = {
+                onSubmit = { gifUrl, imageUrl ->
                     scope.launch {
-                        if (controller.post(composerText)) composerText = ""
+                        if (controller.post(composerText, parentId = null, gifUrl = gifUrl, imageUrl = imageUrl)) {
+                            composerText = ""
+                        }
                     }
                 },
                 onSignIn = {
@@ -390,7 +421,9 @@ fun CommentsBottomSheet(
                             signedIn = session != null,
                             onVote = { id, v -> scope.launch { controller.vote(id, v) } },
                             onLoadReplies = { scope.launch { controller.loadReplies(comment.id) } },
-                            onReply = { parentId, text -> scope.launch { controller.post(text, parentId) } },
+                            onReply = { parentId, text, gifUrl, imageUrl ->
+                                scope.launch { controller.post(text, parentId, gifUrl, imageUrl) }
+                            },
                             onEdit = { id, text -> scope.launch { controller.edit(id, text) } },
                             onDelete = { id -> scope.launch { controller.delete(id) } },
                             onSignInPrompt = {
@@ -425,9 +458,37 @@ fun CommentComposerBar(
     onTextChange: (String) -> Unit,
     posting: Boolean,
     placeholder: String,
-    onSubmit: () -> Unit,
+    onSubmit: (gifUrl: String?, imageUrl: String?) -> Unit,
     onSignIn: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var attachedGif by remember { mutableStateOf<String?>(null) }
+    var attachedImage by remember { mutableStateOf<String?>(null) }
+    var uploadingImage by remember { mutableStateOf(false) }
+    var mediaError by remember { mutableStateOf<String?>(null) }
+    var showGifPicker by remember { mutableStateOf(false) }
+
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        uploadingImage = true
+        mediaError = null
+        scope.launch {
+            runCatching {
+                val (bytes, name, mime) = readUriBytes(context, uri)
+                Graph.repo.uploadCommentImage(bytes, name, mime)
+            }.onSuccess { url ->
+                attachedImage = url
+                attachedGif = null
+            }.onFailure { err ->
+                mediaError = err.message ?: "Could not upload image."
+            }
+            uploadingImage = false
+        }
+    }
+
     if (!signedIn) {
         Row(
             modifier = Modifier
@@ -457,44 +518,124 @@ fun CommentComposerBar(
         return
     }
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        OutlinedTextField(
-            value = text,
-            onValueChange = onTextChange,
-            modifier = Modifier.weight(1f),
-            placeholder = { Text(placeholder, fontSize = 13.sp, color = AsuraTextSubtle) },
-            maxLines = 4,
-            shape = RoundedCornerShape(8.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = AsuraBg,
-                unfocusedContainerColor = AsuraBg,
-                focusedBorderColor = AsuraPurple,
-                unfocusedBorderColor = AsuraOutline,
-            ),
-        )
-        IconButton(
-            onClick = onSubmit,
-            enabled = text.isNotBlank() && !posting,
-            modifier = Modifier
-                .size(44.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(if (text.isNotBlank() && !posting) AsuraPurple else AsuraSurfaceHigh),
+    val previewUrl = attachedGif ?: attachedImage
+    val canSend = (text.isNotBlank() || previewUrl != null) && !posting && !uploadingImage
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (previewUrl != null) {
+            MediaAttachmentPreview(
+                url = previewUrl,
+                badge = if (attachedGif != null) "GIF" else "IMAGE",
+                onRemove = {
+                    attachedGif = null
+                    attachedImage = null
+                },
+            )
+        }
+        if (mediaError != null) {
+            Text(
+                text = mediaError.orEmpty(),
+                fontSize = 11.sp,
+                color = AsuraDropped,
+                modifier = Modifier.clickable { mediaError = null },
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (posting) {
-                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
-            } else {
+            OutlinedTextField(
+                value = text,
+                onValueChange = onTextChange,
+                modifier = Modifier.weight(1f),
+                placeholder = { Text(placeholder, fontSize = 13.sp, color = AsuraTextSubtle) },
+                maxLines = 4,
+                shape = RoundedCornerShape(8.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = AsuraBg,
+                    unfocusedContainerColor = AsuraBg,
+                    focusedBorderColor = AsuraPurple,
+                    unfocusedBorderColor = AsuraOutline,
+                ),
+            )
+            IconButton(
+                onClick = { showGifPicker = true },
+                enabled = !posting && !uploadingImage,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (attachedGif != null) AsuraPurple.copy(alpha = 0.25f) else AsuraSurfaceHigh),
+            ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Filled.Send,
-                    contentDescription = "Post comment",
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp),
+                    imageVector = Icons.Default.GifBox,
+                    contentDescription = "Attach GIF",
+                    tint = if (attachedGif != null) AsuraAccent else AsuraTextMuted,
+                    modifier = Modifier.size(20.dp),
                 )
             }
+            IconButton(
+                onClick = {
+                    photoPicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                    )
+                },
+                enabled = !posting && !uploadingImage,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (attachedImage != null) AsuraPurple.copy(alpha = 0.25f) else AsuraSurfaceHigh),
+            ) {
+                if (uploadingImage) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = AsuraAccent)
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.Image,
+                        contentDescription = "Upload image",
+                        tint = if (attachedImage != null) AsuraAccent else AsuraTextMuted,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+            IconButton(
+                onClick = {
+                    val gif = attachedGif
+                    val img = attachedImage
+                    attachedGif = null
+                    attachedImage = null
+                    onSubmit(gif, img)
+                },
+                enabled = canSend,
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (canSend) AsuraPurple else AsuraSurfaceHigh),
+            ) {
+                if (posting) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                } else {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = "Post comment",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
         }
+    }
+
+    if (showGifPicker) {
+        GifPickerDialog(
+            signedIn = signedIn,
+            onSelect = { gif ->
+                attachedGif = gif.url
+                attachedImage = null
+                mediaError = null
+                showGifPicker = false
+            },
+            onDismiss = { showGifPicker = false },
+        )
     }
 }
 
@@ -507,14 +648,14 @@ fun CommentCard(
     signedIn: Boolean,
     onVote: (Long, Int) -> Unit,
     onLoadReplies: () -> Unit,
-    onReply: (Long, String) -> Unit,
+    onReply: (Long, String, String?, String?) -> Unit,
     onEdit: (Long, String) -> Unit,
     onDelete: (Long) -> Unit,
     onSignInPrompt: () -> Unit,
     isReply: Boolean = false,
 ) {
     var replyOpen by remember { mutableStateOf(false) }
-    var replyText by remember { mutableStateOf("") }
+    var lightboxUrl by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf(false) }
     var editText by remember(comment.content) { mutableStateOf(comment.content) }
 
@@ -528,211 +669,52 @@ fun CommentCard(
             .border(1.dp, AsuraOutline.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
             .padding(10.dp),
     ) {
-        // Author header
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (comment.user.avatarUrl.isNotBlank()) {
-                AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
-                        .data(comment.user.avatarUrl)
-                        .crossfade(true)
-                        .build(),
-                    contentDescription = comment.user.username,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(if (isReply) 24.dp else 28.dp).clip(CircleShape),
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .size(if (isReply) 24.dp else 28.dp)
-                        .clip(CircleShape)
-                        .background(AsuraSurfaceHigh),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Default.Person, contentDescription = null, tint = AsuraTextSubtle, modifier = Modifier.size(15.dp))
-                }
-            }
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = comment.user.username,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                color = if (comment.user.isPremium) AsuraGold else Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            if (comment.user.role.isNotBlank() && comment.user.role != "user") {
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = comment.user.role.uppercase(),
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = Color.White,
-                    modifier = Modifier
-                        .background(AsuraPurple, RoundedCornerShape(4.dp))
-                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                )
-            }
-            if (comment.isPinned) {
-                Spacer(Modifier.width(6.dp))
-                Icon(Icons.Default.PushPin, contentDescription = "Pinned", tint = AsuraAccent, modifier = Modifier.size(13.dp))
-            }
-            Spacer(Modifier.width(6.dp))
-            val time = formatRelativeTime(comment.createdAt)
-            Text(
-                text = buildString {
-                    append(time)
-                    if (comment.isEdited) append(" · edited")
-                },
-                fontSize = 11.sp,
-                color = AsuraTextSubtle,
-                maxLines = 1,
-            )
-        }
+        CommentAuthorHeader(comment = comment, isReply = isReply)
 
         Spacer(Modifier.height(6.dp))
 
-        if (editing) {
-            OutlinedTextField(
-                value = editText,
-                onValueChange = { editText = it },
-                modifier = Modifier.fillMaxWidth(),
-                maxLines = 5,
-                shape = RoundedCornerShape(6.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = AsuraSurface,
-                    unfocusedContainerColor = AsuraSurface,
-                    focusedBorderColor = AsuraPurple,
-                    unfocusedBorderColor = AsuraOutline,
-                ),
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                TextButton(onClick = { editing = false; editText = comment.content }) {
-                    Text("Cancel", fontSize = 12.sp)
-                }
-                Button(
-                    onClick = {
-                        onEdit(comment.id, editText)
-                        editing = false
-                    },
-                    enabled = editText.isNotBlank(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = AsuraPurple),
-                ) {
-                    Text("Save", fontSize = 12.sp)
-                }
-            }
-        } else {
-            Text(
-                text = comment.content,
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-                color = AsuraTextMuted,
-            )
-        }
+        CommentBodyContent(
+            comment = comment,
+            editing = editing,
+            editText = editText,
+            onEditTextChange = { editText = it },
+            onCancelEdit = {
+                editing = false
+                editText = comment.content
+            },
+            onSaveEdit = {
+                onEdit(comment.id, editText)
+                editing = false
+            },
+            onOpenMedia = { url -> lightboxUrl = url },
+        )
 
         Spacer(Modifier.height(6.dp))
 
-        // Action row: Upvote / Downvote / Reply / Edit / Delete
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            VoteButton(
-                count = comment.upvotes,
-                active = comment.userVote == 1,
-                isUp = true,
-                onClick = { if (signedIn) onVote(comment.id, 1) else onSignInPrompt() },
-            )
-            VoteButton(
-                count = comment.downvotes,
-                active = comment.userVote == -1,
-                isUp = false,
-                onClick = { if (signedIn) onVote(comment.id, -1) else onSignInPrompt() },
-            )
+        CommentActionsRow(
+            comment = comment,
+            signedIn = signedIn,
+            isReply = isReply,
+            isOwner = isOwner,
+            editing = editing,
+            onVote = onVote,
+            onToggleReply = { if (signedIn) replyOpen = !replyOpen else onSignInPrompt() },
+            onStartEdit = { editing = true },
+            onDelete = { onDelete(comment.id) },
+            onSignInPrompt = onSignInPrompt,
+        )
 
-            if (!isReply) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .clickable { if (signedIn) replyOpen = !replyOpen else onSignInPrompt() }
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Reply,
-                        contentDescription = "Reply",
-                        tint = AsuraTextSubtle,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Text("Reply", fontSize = 11.sp, color = AsuraTextSubtle)
-                }
-            }
-
-            if (isOwner && !editing) {
-                Spacer(Modifier.weight(1f))
-                Icon(
-                    imageVector = Icons.Default.Edit,
-                    contentDescription = "Edit comment",
-                    tint = AsuraTextSubtle,
-                    modifier = Modifier
-                        .size(16.dp)
-                        .clickable { editing = true },
-                )
-                Icon(
-                    imageVector = Icons.Default.DeleteOutline,
-                    contentDescription = "Delete comment",
-                    tint = AsuraDropped.copy(alpha = 0.85f),
-                    modifier = Modifier
-                        .size(16.dp)
-                        .clickable { onDelete(comment.id) },
-                )
-            }
-        }
-
-        // Inline reply composer
         if (replyOpen) {
-            Spacer(Modifier.height(8.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                OutlinedTextField(
-                    value = replyText,
-                    onValueChange = { replyText = it },
-                    modifier = Modifier.weight(1f),
-                    placeholder = { Text("Reply to ${comment.user.username}…", fontSize = 12.sp, color = AsuraTextSubtle) },
-                    maxLines = 3,
-                    shape = RoundedCornerShape(6.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = AsuraSurface,
-                        unfocusedContainerColor = AsuraSurface,
-                        focusedBorderColor = AsuraPurple,
-                        unfocusedBorderColor = AsuraOutline,
-                    ),
-                )
-                IconButton(
-                    onClick = {
-                        onReply(comment.id, replyText)
-                        replyText = ""
-                        replyOpen = false
-                    },
-                    enabled = replyText.isNotBlank(),
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (replyText.isNotBlank()) AsuraPurple else AsuraSurfaceHigh),
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send reply", tint = Color.White, modifier = Modifier.size(16.dp))
-                }
-            }
+            InlineReplyComposer(
+                targetUsername = comment.user.username,
+                signedIn = signedIn,
+                onSubmit = { text, gif, img ->
+                    onReply(comment.id, text, gif, img)
+                    replyOpen = false
+                },
+            )
         }
 
-        // Nested replies
         if (!isReply && (replies.isNotEmpty() || comment.replyCount > 0)) {
             if (replies.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
@@ -749,7 +731,7 @@ fun CommentCard(
                             signedIn = signedIn,
                             onVote = onVote,
                             onLoadReplies = {},
-                            onReply = { _, _ -> },
+                            onReply = { _, _, _, _ -> },
                             onEdit = onEdit,
                             onDelete = onDelete,
                             onSignInPrompt = onSignInPrompt,
@@ -779,6 +761,655 @@ fun CommentCard(
             }
         }
     }
+
+    lightboxUrl?.let { url ->
+        MediaLightboxDialog(
+            url = url,
+            signedIn = signedIn,
+            onDismiss = { lightboxUrl = null },
+        )
+    }
+}
+
+@Composable
+private fun CommentAuthorHeader(comment: CommentItem, isReply: Boolean) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (comment.user.avatarUrl.isNotBlank()) {
+            AsyncImage(
+                model = ImageRequest.Builder(LocalContext.current)
+                    .data(comment.user.avatarUrl)
+                    .crossfade(true)
+                    .build(),
+                contentDescription = comment.user.username,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(if (isReply) 24.dp else 28.dp).clip(CircleShape),
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(if (isReply) 24.dp else 28.dp)
+                    .clip(CircleShape)
+                    .background(AsuraSurfaceHigh),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Default.Person, contentDescription = null, tint = AsuraTextSubtle, modifier = Modifier.size(15.dp))
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = comment.user.username,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (comment.user.isPremium) AsuraGold else Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        if (comment.user.role.isNotBlank() && comment.user.role != "user") {
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = comment.user.role.uppercase(),
+                fontSize = 9.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = Color.White,
+                modifier = Modifier
+                    .background(AsuraPurple, RoundedCornerShape(4.dp))
+                    .padding(horizontal = 5.dp, vertical = 1.dp),
+            )
+        }
+        if (comment.isPinned) {
+            Spacer(Modifier.width(6.dp))
+            Icon(Icons.Default.PushPin, contentDescription = "Pinned", tint = AsuraAccent, modifier = Modifier.size(13.dp))
+        }
+        Spacer(Modifier.width(6.dp))
+        val time = formatRelativeTime(comment.createdAt)
+        Text(
+            text = buildString {
+                append(time)
+                if (comment.isEdited) append(" · edited")
+            },
+            fontSize = 11.sp,
+            color = AsuraTextSubtle,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun CommentBodyContent(
+    comment: CommentItem,
+    editing: Boolean,
+    editText: String,
+    onEditTextChange: (String) -> Unit,
+    onCancelEdit: () -> Unit,
+    onSaveEdit: () -> Unit,
+    onOpenMedia: (String) -> Unit,
+) {
+    if (editing) {
+        OutlinedTextField(
+            value = editText,
+            onValueChange = onEditTextChange,
+            modifier = Modifier.fillMaxWidth(),
+            maxLines = 5,
+            shape = RoundedCornerShape(6.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = AsuraSurface,
+                unfocusedContainerColor = AsuraSurface,
+                focusedBorderColor = AsuraPurple,
+                unfocusedBorderColor = AsuraOutline,
+            ),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            TextButton(onClick = onCancelEdit) {
+                Text("Cancel", fontSize = 12.sp)
+            }
+            Button(
+                onClick = onSaveEdit,
+                enabled = editText.isNotBlank(),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = AsuraPurple),
+            ) {
+                Text("Save", fontSize = 12.sp)
+            }
+        }
+        return
+    }
+
+    if (comment.content.isNotBlank()) {
+        Text(
+            text = comment.content,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+            color = AsuraTextMuted,
+        )
+    }
+    if (comment.mediaUrls.isNotEmpty()) {
+        Spacer(Modifier.height(if (comment.content.isNotBlank()) 8.dp else 2.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            comment.mediaUrls.forEach { url ->
+                AsyncImage(
+                    model = ImageRequest.Builder(LocalContext.current)
+                        .data(url)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = "Comment attachment",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 96.dp, max = 220.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(AsuraSurface)
+                        .border(1.dp, AsuraOutline.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                        .clickable { onOpenMedia(url) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommentActionsRow(
+    comment: CommentItem,
+    signedIn: Boolean,
+    isReply: Boolean,
+    isOwner: Boolean,
+    editing: Boolean,
+    onVote: (Long, Int) -> Unit,
+    onToggleReply: () -> Unit,
+    onStartEdit: () -> Unit,
+    onDelete: () -> Unit,
+    onSignInPrompt: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        VoteButton(
+            count = comment.upvotes,
+            active = comment.userVote == 1,
+            isUp = true,
+            onClick = { if (signedIn) onVote(comment.id, 1) else onSignInPrompt() },
+        )
+        VoteButton(
+            count = comment.downvotes,
+            active = comment.userVote == -1,
+            isUp = false,
+            onClick = { if (signedIn) onVote(comment.id, -1) else onSignInPrompt() },
+        )
+
+        if (!isReply) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable(onClick = onToggleReply)
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.Reply,
+                    contentDescription = "Reply",
+                    tint = AsuraTextSubtle,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text("Reply", fontSize = 11.sp, color = AsuraTextSubtle)
+            }
+        }
+
+        if (isOwner && !editing) {
+            Spacer(Modifier.weight(1f))
+            Icon(
+                imageVector = Icons.Default.Edit,
+                contentDescription = "Edit comment",
+                tint = AsuraTextSubtle,
+                modifier = Modifier
+                    .size(16.dp)
+                    .clickable(onClick = onStartEdit),
+            )
+            Icon(
+                imageVector = Icons.Default.DeleteOutline,
+                contentDescription = "Delete comment",
+                tint = AsuraDropped.copy(alpha = 0.85f),
+                modifier = Modifier
+                    .size(16.dp)
+                    .clickable(onClick = onDelete),
+            )
+        }
+    }
+}
+
+@Composable
+private fun InlineReplyComposer(
+    targetUsername: String,
+    signedIn: Boolean,
+    onSubmit: (text: String, gifUrl: String?, imageUrl: String?) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var replyText by remember { mutableStateOf("") }
+    var replyGif by remember { mutableStateOf<String?>(null) }
+    var replyImage by remember { mutableStateOf<String?>(null) }
+    var replyUploading by remember { mutableStateOf(false) }
+    var showGifPicker by remember { mutableStateOf(false) }
+
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        replyUploading = true
+        scope.launch {
+            runCatching {
+                val (bytes, name, mime) = readUriBytes(context, uri)
+                Graph.repo.uploadCommentImage(bytes, name, mime)
+            }.onSuccess { url ->
+                replyImage = url
+                replyGif = null
+            }
+            replyUploading = false
+        }
+    }
+
+    val preview = replyGif ?: replyImage
+    val canReply = (replyText.isNotBlank() || preview != null) && !replyUploading
+
+    Spacer(Modifier.height(8.dp))
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (preview != null) {
+            MediaAttachmentPreview(
+                url = preview,
+                badge = if (replyGif != null) "GIF" else "IMAGE",
+                onRemove = {
+                    replyGif = null
+                    replyImage = null
+                },
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            OutlinedTextField(
+                value = replyText,
+                onValueChange = { replyText = it },
+                modifier = Modifier.weight(1f),
+                placeholder = { Text("Reply to $targetUsername…", fontSize = 12.sp, color = AsuraTextSubtle) },
+                maxLines = 3,
+                shape = RoundedCornerShape(6.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = AsuraSurface,
+                    unfocusedContainerColor = AsuraSurface,
+                    focusedBorderColor = AsuraPurple,
+                    unfocusedBorderColor = AsuraOutline,
+                ),
+            )
+            IconButton(
+                onClick = { showGifPicker = true },
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (replyGif != null) AsuraPurple.copy(alpha = 0.25f) else AsuraSurfaceHigh),
+            ) {
+                Icon(Icons.Default.GifBox, contentDescription = "Reply with GIF", tint = AsuraTextMuted, modifier = Modifier.size(18.dp))
+            }
+            IconButton(
+                onClick = {
+                    photoPicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                    )
+                },
+                enabled = !replyUploading,
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (replyImage != null) AsuraPurple.copy(alpha = 0.25f) else AsuraSurfaceHigh),
+            ) {
+                if (replyUploading) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = AsuraAccent)
+                } else {
+                    Icon(Icons.Outlined.Image, contentDescription = "Reply with image", tint = AsuraTextMuted, modifier = Modifier.size(18.dp))
+                }
+            }
+            IconButton(
+                onClick = {
+                    onSubmit(replyText, replyGif, replyImage)
+                    replyText = ""
+                    replyGif = null
+                    replyImage = null
+                },
+                enabled = canReply,
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (canReply) AsuraPurple else AsuraSurfaceHigh),
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send reply", tint = Color.White, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+
+    if (showGifPicker) {
+        GifPickerDialog(
+            signedIn = signedIn,
+            onSelect = { gif ->
+                replyGif = gif.url
+                replyImage = null
+                showGifPicker = false
+            },
+            onDismiss = { showGifPicker = false },
+        )
+    }
+}
+
+@Composable
+private fun MediaAttachmentPreview(
+    url: String,
+    badge: String,
+    onRemove: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(AsuraBg)
+            .border(1.dp, AsuraPurple.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+            .padding(4.dp),
+    ) {
+        AsyncImage(
+            model = ImageRequest.Builder(LocalContext.current).data(url).crossfade(true).build(),
+            contentDescription = "Attached media",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(width = 110.dp, height = 78.dp)
+                .clip(RoundedCornerShape(6.dp)),
+        )
+        Text(
+            text = badge,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = Color.White,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(4.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(Color.Black.copy(alpha = 0.72f))
+                .padding(horizontal = 5.dp, vertical = 1.dp),
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(2.dp)
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.78f))
+                .clickable(onClick = onRemove),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Default.Close, contentDescription = "Remove attachment", tint = Color.White, modifier = Modifier.size(14.dp))
+        }
+    }
+}
+
+@Composable
+private fun GifPickerDialog(
+    signedIn: Boolean,
+    onSelect: (GifItem) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var tab by remember { mutableIntStateOf(0) } // 0 = Trending/Search, 1 = Favorites
+    var query by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<GifItem>>(emptyList()) }
+    var favorites by remember { mutableStateOf<List<GifItem>>(emptyList()) }
+    var favoriteUrls by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var loading by remember { mutableStateOf(true) }
+
+    LaunchedEffect(signedIn) {
+        if (signedIn) {
+            val favs = runCatching { Graph.repo.favoriteGifs() }.getOrDefault(emptyList())
+            favorites = favs
+            favoriteUrls = favs.mapTo(HashSet()) { it.url }
+        }
+    }
+
+    LaunchedEffect(tab, query) {
+        if (tab == 0) {
+            if (query.isNotBlank()) delay(250)
+            loading = true
+            results = runCatching { Graph.repo.searchGifs(query) }.getOrDefault(emptyList())
+            loading = false
+        } else {
+            loading = true
+            val favs = if (signedIn) runCatching { Graph.repo.favoriteGifs() }.getOrDefault(emptyList()) else emptyList()
+            favorites = favs
+            favoriteUrls = favs.mapTo(HashSet()) { it.url }
+            loading = false
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 32.dp)
+                .heightIn(min = 380.dp, max = 560.dp),
+            shape = RoundedCornerShape(16.dp),
+            color = AsuraSurface,
+            border = androidx.compose.foundation.BorderStroke(1.dp, AsuraOutline),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "Choose a GIF",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "Close", tint = AsuraTextMuted)
+                    }
+                }
+
+                AsuraSegmentedTabs(
+                    options = listOf(0 to "Search & Trending", 1 to "Favorites (${favoriteUrls.size})"),
+                    selected = tab,
+                    onSelect = { tab = it },
+                )
+
+                if (tab == 0) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = { Text("Search Asura GIFs…", fontSize = 13.sp, color = AsuraTextSubtle) },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = AsuraTextSubtle) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = AsuraBg,
+                            unfocusedContainerColor = AsuraBg,
+                            focusedBorderColor = AsuraPurple,
+                            unfocusedBorderColor = AsuraOutline,
+                        ),
+                    )
+                }
+
+                val list = if (tab == 0) results else favorites
+                when {
+                    loading -> Box(
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        contentAlignment = Alignment.Center,
+                    ) { CircularProgressIndicator(color = AsuraPurple) }
+
+                    list.isEmpty() -> Box(
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (tab == 1) "No favorite GIFs yet." else "No GIFs found.",
+                            color = AsuraTextSubtle,
+                            fontSize = 13.sp,
+                        )
+                    }
+
+                    else -> LazyVerticalGrid(
+                        columns = GridCells.Fixed(2),
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(list, key = { "${it.id}-${it.url}" }) { gif ->
+                            val isFav = gif.url in favoriteUrls
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(1.25f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(AsuraBg)
+                                    .border(1.dp, AsuraOutline, RoundedCornerShape(8.dp))
+                                    .clickable { onSelect(gif) },
+                            ) {
+                                AsyncImage(
+                                    model = ImageRequest.Builder(LocalContext.current)
+                                        .data(gif.thumbnailUrl)
+                                        .crossfade(true)
+                                        .build(),
+                                    contentDescription = gif.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                                if (signedIn) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(4.dp)
+                                            .size(26.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.65f))
+                                            .clickable {
+                                                val next = !isFav
+                                                favoriteUrls = if (next) favoriteUrls + gif.url else favoriteUrls - gif.url
+                                                if (!next) favorites = favorites.filterNot { it.url == gif.url }
+                                                scope.launch {
+                                                    runCatching { Graph.repo.setFavoriteGif(gif.url, next) }
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isFav) Icons.Default.Star else Icons.Default.StarBorder,
+                                            contentDescription = "Favorite GIF",
+                                            tint = if (isFav) AsuraGold else Color.White,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MediaLightboxDialog(
+    url: String,
+    signedIn: Boolean,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var favorited by remember(url) { mutableStateOf(false) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.92f))
+                .clickable(onClick = onDismiss),
+        ) {
+            AsyncImage(
+                model = ImageRequest.Builder(LocalContext.current)
+                    .data(url)
+                    .crossfade(true)
+                    .build(),
+                contentDescription = "Full media preview",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.Center)
+                    .padding(16.dp),
+            )
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 42.dp, end = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (signedIn) {
+                    IconButton(
+                        onClick = {
+                            val next = !favorited
+                            favorited = next
+                            scope.launch { runCatching { Graph.repo.setFavoriteGif(url, next) } }
+                        },
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.65f)),
+                    ) {
+                        Icon(
+                            imageVector = if (favorited) Icons.Default.Star else Icons.Default.StarBorder,
+                            contentDescription = "Favorite GIF",
+                            tint = if (favorited) AsuraGold else Color.White,
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.65f)),
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Close preview", tint = Color.White)
+                }
+            }
+        }
+    }
+}
+
+private suspend fun readUriBytes(
+    context: android.content.Context,
+    uri: Uri,
+): Triple<ByteArray, String, String> = withContext(Dispatchers.IO) {
+    val resolver = context.contentResolver
+    val mime = resolver.getType(uri) ?: "image/jpeg"
+    val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+        if (c.moveToFirst()) c.getString(0) else null
+    } ?: when {
+        mime.contains("gif") -> "upload.gif"
+        mime.contains("png") -> "upload.png"
+        mime.contains("webp") -> "upload.webp"
+        else -> "upload.jpg"
+    }
+    val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+        ?: throw java.io.IOException("Could not read selected image.")
+    Triple(bytes, name, mime)
 }
 
 @Composable

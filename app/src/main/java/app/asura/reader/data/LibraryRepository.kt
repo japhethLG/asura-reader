@@ -22,6 +22,7 @@ import app.asura.reader.data.remote.DirectMessage
 import app.asura.reader.data.remote.ForYouFeed
 import app.asura.reader.data.remote.FriendItem
 import app.asura.reader.data.remote.GenreRef
+import app.asura.reader.data.remote.GifItem
 import app.asura.reader.data.remote.HistoryEntry
 import app.asura.reader.data.remote.HomeFeed
 import app.asura.reader.data.remote.PageCodec
@@ -293,9 +294,23 @@ class LibraryRepository(
         target: CommentTarget,
         content: String,
         parentId: Long? = null,
+        gifUrl: String? = null,
+        imageUrl: String? = null,
     ): CommentItem = withContext(Dispatchers.IO) {
-        api.postComment(target, content, parentId)
+        api.postComment(target, content, parentId, gifUrl, imageUrl)
     }
+
+    suspend fun uploadCommentImage(bytes: ByteArray, fileName: String, mimeType: String): String =
+        withContext(Dispatchers.IO) { api.uploadCommentImage(bytes, fileName, mimeType) }
+
+    suspend fun searchGifs(query: String = "", offset: Int = 0, limit: Int = 24): List<GifItem> =
+        withContext(Dispatchers.IO) { api.searchGifs(query, offset, limit) }
+
+    suspend fun favoriteGifs(limit: Int = 100): List<GifItem> =
+        withContext(Dispatchers.IO) { api.favoriteGifs(limit) }
+
+    suspend fun setFavoriteGif(sourceUrl: String, favorite: Boolean) =
+        withContext(Dispatchers.IO) { api.setFavoriteGif(sourceUrl, favorite) }
 
     suspend fun editComment(commentId: Long, content: String): CommentItem? =
         withContext(Dispatchers.IO) { api.editComment(commentId, content) }

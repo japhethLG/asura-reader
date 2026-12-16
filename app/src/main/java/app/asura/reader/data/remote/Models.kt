@@ -152,6 +152,15 @@ data class CommentItem(
     val replyCount: Int,
     val user: CommentUser,
     val replies: List<CommentItem> = emptyList(),
+    val mediaUrls: List<String> = emptyList(),
+)
+
+/** One GIF/sticker result from /api/gifs/search or /api/gifs/favorites. */
+data class GifItem(
+    val id: Long,
+    val url: String,
+    val thumbnailUrl: String,
+    val title: String,
 )
 
 data class CommentsPage(

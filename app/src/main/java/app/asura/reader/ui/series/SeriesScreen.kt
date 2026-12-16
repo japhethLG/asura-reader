@@ -532,9 +532,11 @@ private fun SeriesBody(
                         onTextChange = { commentText = it },
                         posting = commentsController.posting,
                         placeholder = "Discuss this series…",
-                        onSubmit = {
+                        onSubmit = { gifUrl, imageUrl ->
                             scope.launch {
-                                if (commentsController.post(commentText)) commentText = ""
+                                if (commentsController.post(commentText, parentId = null, gifUrl = gifUrl, imageUrl = imageUrl)) {
+                                    commentText = ""
+                                }
                             }
                         },
                         onSignIn = onOpenLogin,
@@ -595,7 +597,9 @@ private fun SeriesBody(
                                 signedIn = session != null,
                                 onVote = { id, v -> scope.launch { commentsController.vote(id, v) } },
                                 onLoadReplies = { scope.launch { commentsController.loadReplies(comment.id) } },
-                                onReply = { parentId, text -> scope.launch { commentsController.post(text, parentId) } },
+                                onReply = { parentId, text, gifUrl, imageUrl ->
+                                    scope.launch { commentsController.post(text, parentId, gifUrl, imageUrl) }
+                                },
                                 onEdit = { id, text -> scope.launch { commentsController.edit(id, text) } },
                                 onDelete = { id -> scope.launch { commentsController.delete(id) } },
                                 onSignInPrompt = onOpenLogin,

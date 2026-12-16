@@ -359,4 +359,55 @@ class HomeAndReaderFeaturesTest {
         // Next UTC day rollover -> eligible automatically!
         assertTrue(DailyTokenPolicy.shouldAttemptClaim(signedIn = true, autoClaimEnabled = true, lastClaimUtcDay = today, todayUtcDay = tomorrow))
     }
+
+    @Test
+    fun parsesCommentMediaUrlsAndGifSearchResults() {
+        val commentsJson = """
+            {
+              "data": [
+                {
+                  "id": 14827459,
+                  "content": "Peak chapter!",
+                  "gif_url": "https://cdn.asurascans.com/asura-images/comments/2129304-e8e8b0.webp",
+                  "image_url": "https://cdn.asurascans.com/asura-images/comments/extra.png",
+                  "media_urls": ["https://cdn.asurascans.com/asura-images/comments/2129304-e8e8b0.webp"],
+                  "upvotes": 12,
+                  "downvotes": 0,
+                  "reply_count": 0,
+                  "user": {"id": 1, "username": "Reader", "role": "user"}
+                }
+              ],
+              "meta": {"total": 1, "has_more": false}
+            }
+        """.trimIndent()
+        val page = AsuraClient.parseCommentsPage(commentsJson)
+        assertEquals(1, page.items.size)
+        // Deduplicates gif_url already present in media_urls while keeping image_url
+        assertEquals(
+            listOf(
+                "https://cdn.asurascans.com/asura-images/comments/2129304-e8e8b0.webp",
+                "https://cdn.asurascans.com/asura-images/comments/extra.png",
+            ),
+            page.items[0].mediaUrls,
+        )
+
+        val gifsJson = """
+            {
+              "data": {
+                "results": [
+                  {
+                    "id": 12925,
+                    "url": "https://cdn.asurascans.com/asura-images/gifs/abf7aa.webp",
+                    "thumbnail_url": "https://cdn.asurascans.com/asura-images/gifs/abf7aa.webp",
+                    "title": "Yo Satoru"
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val gifs = AsuraClient.parseGifList(gifsJson)
+        assertEquals(1, gifs.size)
+        assertEquals("Yo Satoru", gifs[0].title)
+        assertEquals("https://cdn.asurascans.com/asura-images/gifs/abf7aa.webp", gifs[0].url)
+    }
 }
