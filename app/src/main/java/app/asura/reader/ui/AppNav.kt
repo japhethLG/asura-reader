@@ -385,6 +385,7 @@ fun AppNav() {
                         openBrowseWith(BrowsePreset(artist = artist))
                     },
                     onOpenLogin = { nav.navigate(Routes.LOGIN) },
+                    onOpenProfile = { u -> nav.navigate(Routes.profile(u)) },
                 )
             }
 
@@ -412,6 +413,7 @@ fun AppNav() {
                         nav.navigate(Routes.series(0L, recSlug))
                     },
                     onOpenLogin = { nav.navigate(Routes.LOGIN) },
+                    onOpenProfile = { u -> nav.navigate(Routes.profile(u)) },
                 )
             }
         }

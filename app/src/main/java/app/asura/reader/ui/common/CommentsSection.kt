@@ -32,23 +32,32 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.GifBox
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -133,6 +142,8 @@ class CommentsController(private val target: CommentTarget) {
         private set
     var expandedReplies by mutableStateOf<Map<Long, List<CommentItem>>>(emptyMap())
         private set
+    var shownReplyThreads by mutableStateOf<Set<Long>>(emptySet())
+        private set
     var loadingReplies by mutableStateOf<Set<Long>>(emptySet())
         private set
 
@@ -143,6 +154,8 @@ class CommentsController(private val target: CommentTarget) {
         loading = true
         error = null
         offset = 0
+        shownReplyThreads = emptySet()
+        expandedReplies = emptyMap()
         runCatching { Graph.repo.comments(target, sort.param, 0, PAGE_SIZE) }
             .onSuccess { page ->
                 items = page.items
@@ -169,12 +182,26 @@ class CommentsController(private val target: CommentTarget) {
         loadingMore = false
     }
 
+    suspend fun toggleReplies(comment: CommentItem) {
+        val id = comment.id
+        if (id in shownReplyThreads) {
+            shownReplyThreads = shownReplyThreads - id
+            return
+        }
+        shownReplyThreads = shownReplyThreads + id
+        val loaded = expandedReplies[id] ?: comment.replies
+        if (loaded.size < comment.replyCount) {
+            loadReplies(id)
+        }
+    }
+
     suspend fun loadReplies(commentId: Long) {
         if (commentId in loadingReplies) return
         loadingReplies = loadingReplies + commentId
         runCatching { Graph.repo.commentReplies(commentId) }
             .onSuccess { list ->
                 expandedReplies = expandedReplies + (commentId to list)
+                shownReplyThreads = shownReplyThreads + commentId
             }
             .onFailure { notice = it.message ?: "Could not load replies." }
         loadingReplies = loadingReplies - commentId
@@ -201,6 +228,7 @@ class CommentsController(private val target: CommentTarget) {
                     val existing = expandedReplies[parentId]
                         ?: items.firstOrNull { it.id == parentId }?.replies.orEmpty()
                     expandedReplies = expandedReplies + (parentId to (existing + created))
+                    shownReplyThreads = shownReplyThreads + parentId
                     items = items.map {
                         if (it.id == parentId) it.copy(replyCount = it.replyCount + 1) else it
                     }
@@ -212,6 +240,34 @@ class CommentsController(private val target: CommentTarget) {
                 false
             },
         )
+    }
+
+    suspend fun report(commentId: Long, reason: String, explanation: String) {
+        runCatching { Graph.repo.reportComment(commentId, reason, explanation) }
+            .onSuccess { notice = "Comment reported to moderators." }
+            .onFailure { notice = it.message ?: "Could not report comment." }
+    }
+
+    suspend fun blockUser(userId: Long, username: String) {
+        runCatching { Graph.repo.blockCommentUser(userId) }
+            .onSuccess {
+                items = removeUserFromTree(items, userId)
+                expandedReplies = expandedReplies.mapValues { (_, list) -> removeUserFromTree(list, userId) }
+                notice = "Blocked $username. Their comments are now hidden."
+            }
+            .onFailure { notice = it.message ?: "Could not block $username." }
+    }
+
+    suspend fun addFriend(username: String) {
+        runCatching { Graph.repo.sendFriendRequest(username) }
+            .onSuccess { status ->
+                notice = if (status == "accepted") {
+                    "You and $username are now friends!"
+                } else {
+                    "Friend request sent to $username."
+                }
+            }
+            .onFailure { notice = it.message ?: "Could not send friend request." }
     }
 
     suspend fun edit(commentId: Long, newContent: String): Boolean {
@@ -294,10 +350,30 @@ class CommentsController(private val target: CommentTarget) {
             if (item.replies.isEmpty()) item else item.copy(replies = removeFromTree(item.replies, id))
         }
 
+    private fun removeUserFromTree(list: List<CommentItem>, userId: Long): List<CommentItem> = list
+        .filterNot { it.user.id == userId }
+        .map { item ->
+            if (item.replies.isEmpty()) item else item.copy(replies = removeUserFromTree(item.replies, userId))
+        }
+
     companion object {
         private const val PAGE_SIZE = 20
     }
 }
+
+/** Grouped callbacks for [CommentCard] to keep its Compose signature compact and clean. */
+data class CommentCallbacks(
+    val onVote: (Long, Int) -> Unit,
+    val onToggleReplies: (CommentItem) -> Unit,
+    val onReply: (parentId: Long, text: String, gifUrl: String?, imageUrl: String?) -> Unit,
+    val onEdit: (Long, String) -> Unit,
+    val onDelete: (Long) -> Unit,
+    val onReport: (commentId: Long, reason: String, explanation: String) -> Unit,
+    val onBlock: (userId: Long, username: String) -> Unit,
+    val onAddFriend: (username: String) -> Unit,
+    val onOpenProfile: (username: String) -> Unit,
+    val onSignInPrompt: () -> Unit,
+)
 
 /** Modal bottom sheet displaying Chapter (or Series) comments inside the Reader. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -306,6 +382,7 @@ fun CommentsBottomSheet(
     title: String,
     target: CommentTarget,
     onSignIn: () -> Unit,
+    onOpenProfile: (String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -313,6 +390,29 @@ fun CommentsBottomSheet(
     val session by Graph.accountPrefs.session.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var composerText by remember { mutableStateOf("") }
+
+    val callbacks = remember(controller, onDismiss, onSignIn, onOpenProfile) {
+        CommentCallbacks(
+            onVote = { id, v -> scope.launch { controller.vote(id, v) } },
+            onToggleReplies = { c -> scope.launch { controller.toggleReplies(c) } },
+            onReply = { parentId, text, gifUrl, imageUrl ->
+                scope.launch { controller.post(text, parentId, gifUrl, imageUrl) }
+            },
+            onEdit = { id, text -> scope.launch { controller.edit(id, text) } },
+            onDelete = { id -> scope.launch { controller.delete(id) } },
+            onReport = { id, reason, note -> scope.launch { controller.report(id, reason, note) } },
+            onBlock = { uid, uname -> scope.launch { controller.blockUser(uid, uname) } },
+            onAddFriend = { uname -> scope.launch { controller.addFriend(uname) } },
+            onOpenProfile = { uname ->
+                onDismiss()
+                onOpenProfile(uname)
+            },
+            onSignInPrompt = {
+                onDismiss()
+                onSignIn()
+            },
+        )
+    }
 
     LaunchedEffect(target) { controller.load() }
 
@@ -416,20 +516,11 @@ fun CommentsBottomSheet(
                         CommentCard(
                             comment = comment,
                             replies = controller.expandedReplies[comment.id] ?: comment.replies,
+                            repliesExpanded = comment.id in controller.shownReplyThreads,
                             repliesLoading = comment.id in controller.loadingReplies,
                             currentUserId = session?.userId,
                             signedIn = session != null,
-                            onVote = { id, v -> scope.launch { controller.vote(id, v) } },
-                            onLoadReplies = { scope.launch { controller.loadReplies(comment.id) } },
-                            onReply = { parentId, text, gifUrl, imageUrl ->
-                                scope.launch { controller.post(text, parentId, gifUrl, imageUrl) }
-                            },
-                            onEdit = { id, text -> scope.launch { controller.edit(id, text) } },
-                            onDelete = { id -> scope.launch { controller.delete(id) } },
-                            onSignInPrompt = {
-                                onDismiss()
-                                onSignIn()
-                            },
+                            callbacks = callbacks,
                         )
                     }
                     if (controller.hasMore) {
@@ -643,23 +734,25 @@ fun CommentComposerBar(
 fun CommentCard(
     comment: CommentItem,
     replies: List<CommentItem>,
+    repliesExpanded: Boolean,
     repliesLoading: Boolean,
     currentUserId: Long?,
     signedIn: Boolean,
-    onVote: (Long, Int) -> Unit,
-    onLoadReplies: () -> Unit,
-    onReply: (Long, String, String?, String?) -> Unit,
-    onEdit: (Long, String) -> Unit,
-    onDelete: (Long) -> Unit,
-    onSignInPrompt: () -> Unit,
+    callbacks: CommentCallbacks,
     isReply: Boolean = false,
+    rootParentId: Long = comment.id,
 ) {
     var replyOpen by remember { mutableStateOf(false) }
+    var showAllReplies by remember(comment.id, repliesExpanded) { mutableStateOf(false) }
     var lightboxUrl by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf(false) }
     var editText by remember(comment.content) { mutableStateOf(comment.content) }
+    var showReportDialog by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showVotersDialog by remember { mutableStateOf(false) }
 
     val isOwner = currentUserId != null && currentUserId > 0L && comment.user.id == currentUserId
+    val totalReplies = maxOf(comment.replyCount, replies.size)
 
     Column(
         modifier = Modifier
@@ -669,7 +762,11 @@ fun CommentCard(
             .border(1.dp, AsuraOutline.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
             .padding(10.dp),
     ) {
-        CommentAuthorHeader(comment = comment, isReply = isReply)
+        CommentAuthorHeader(
+            comment = comment,
+            isReply = isReply,
+            onOpenProfile = { callbacks.onOpenProfile(comment.user.username) },
+        )
 
         Spacer(Modifier.height(6.dp))
 
@@ -683,7 +780,7 @@ fun CommentCard(
                 editText = comment.content
             },
             onSaveEdit = {
-                onEdit(comment.id, editText)
+                callbacks.onEdit(comment.id, editText)
                 editing = false
             },
             onOpenMedia = { url -> lightboxUrl = url },
@@ -694,69 +791,121 @@ fun CommentCard(
         CommentActionsRow(
             comment = comment,
             signedIn = signedIn,
-            isReply = isReply,
             isOwner = isOwner,
             editing = editing,
-            onVote = onVote,
-            onToggleReply = { if (signedIn) replyOpen = !replyOpen else onSignInPrompt() },
+            onVote = callbacks.onVote,
+            onToggleReply = { if (signedIn) replyOpen = !replyOpen else callbacks.onSignInPrompt() },
             onStartEdit = { editing = true },
-            onDelete = { onDelete(comment.id) },
-            onSignInPrompt = onSignInPrompt,
+            onRequestDelete = { showDeleteConfirm = true },
+            onRequestReport = { if (signedIn) showReportDialog = true else callbacks.onSignInPrompt() },
+            onBlockUser = {
+                if (signedIn) callbacks.onBlock(comment.user.id, comment.user.username)
+                else callbacks.onSignInPrompt()
+            },
+            onAddFriend = {
+                if (signedIn) callbacks.onAddFriend(comment.user.username)
+                else callbacks.onSignInPrompt()
+            },
+            onViewLikes = { if (signedIn) showVotersDialog = true else callbacks.onSignInPrompt() },
+            onViewProfile = { callbacks.onOpenProfile(comment.user.username) },
+            onSignInPrompt = callbacks.onSignInPrompt,
         )
 
+        // Website-exact Show/Hide replies toggle on top-level comments
+        if (!isReply && totalReplies > 0) {
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(enabled = !repliesLoading) { callbacks.onToggleReplies(comment) }
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                if (repliesLoading) {
+                    CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.8.dp, color = AsuraAccent)
+                } else {
+                    Icon(
+                        imageVector = if (repliesExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = AsuraAccent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Outlined.ChatBubbleOutline,
+                    contentDescription = null,
+                    tint = AsuraAccent,
+                    modifier = Modifier.size(13.dp),
+                )
+                val unit = if (totalReplies == 1) "reply" else "replies"
+                Text(
+                    text = if (repliesExpanded) "Hide $totalReplies $unit" else "Show $totalReplies $unit",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = AsuraAccent,
+                )
+            }
+        }
+
+        // Inline reply composer — works on BOTH top-level comments AND nested replies!
         if (replyOpen) {
             InlineReplyComposer(
                 targetUsername = comment.user.username,
+                initialMention = if (isReply) "@${comment.user.username} " else "",
                 signedIn = signedIn,
+                onCancel = { replyOpen = false },
                 onSubmit = { text, gif, img ->
-                    onReply(comment.id, text, gif, img)
+                    callbacks.onReply(rootParentId, text, gif, img)
                     replyOpen = false
                 },
             )
         }
 
-        if (!isReply && (replies.isNotEmpty() || comment.replyCount > 0)) {
-            if (replies.isNotEmpty()) {
-                Spacer(Modifier.height(8.dp))
-                Column(
-                    modifier = Modifier.padding(start = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    replies.forEach { reply ->
-                        CommentCard(
-                            comment = reply,
-                            replies = emptyList(),
-                            repliesLoading = false,
-                            currentUserId = currentUserId,
-                            signedIn = signedIn,
-                            onVote = onVote,
-                            onLoadReplies = {},
-                            onReply = { _, _, _, _ -> },
-                            onEdit = onEdit,
-                            onDelete = onDelete,
-                            onSignInPrompt = onSignInPrompt,
-                            isReply = true,
+        // Collapsible nested replies (website shows 3 first + "Show X more replies")
+        if (!isReply && repliesExpanded && replies.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            val visibleReplies = if (showAllReplies || replies.size <= 3) replies else replies.take(3)
+            Column(
+                modifier = Modifier.padding(start = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                visibleReplies.forEach { reply ->
+                    CommentCard(
+                        comment = reply,
+                        replies = emptyList(),
+                        repliesExpanded = false,
+                        repliesLoading = false,
+                        currentUserId = currentUserId,
+                        signedIn = signedIn,
+                        callbacks = callbacks,
+                        isReply = true,
+                        rootParentId = comment.id,
+                    )
+                }
+                if (!showAllReplies && replies.size > 3) {
+                    val remaining = replies.size - 3
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { showAllReplies = true }
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = AsuraAccent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "Show $remaining more ${if (remaining == 1) "reply" else "replies"}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = AsuraAccent,
                         )
                     }
-                }
-            }
-
-            if (comment.replyCount > replies.size) {
-                TextButton(
-                    onClick = onLoadReplies,
-                    enabled = !repliesLoading,
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
-                    modifier = Modifier.padding(start = 8.dp, top = 2.dp),
-                ) {
-                    Text(
-                        text = if (repliesLoading) {
-                            "Loading replies…"
-                        } else {
-                            "View all ${comment.replyCount} replies"
-                        },
-                        fontSize = 12.sp,
-                        color = AsuraAccent,
-                    )
                 }
             }
         }
@@ -769,42 +918,82 @@ fun CommentCard(
             onDismiss = { lightboxUrl = null },
         )
     }
+
+    if (showReportDialog) {
+        ReportCommentDialog(
+            onDismiss = { showReportDialog = false },
+            onSubmit = { reason, note ->
+                showReportDialog = false
+                callbacks.onReport(comment.id, reason, note)
+            },
+        )
+    }
+
+    if (showDeleteConfirm) {
+        DeleteCommentConfirmDialog(
+            onDismiss = { showDeleteConfirm = false },
+            onConfirm = {
+                showDeleteConfirm = false
+                callbacks.onDelete(comment.id)
+            },
+        )
+    }
+
+    if (showVotersDialog) {
+        CommentVotersDialog(
+            commentId = comment.id,
+            canSeeDislikes = isOwner,
+            onOpenProfile = callbacks.onOpenProfile,
+            onDismiss = { showVotersDialog = false },
+        )
+    }
 }
 
 @Composable
-private fun CommentAuthorHeader(comment: CommentItem, isReply: Boolean) {
+private fun CommentAuthorHeader(
+    comment: CommentItem,
+    isReply: Boolean,
+    onOpenProfile: () -> Unit,
+) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        if (comment.user.avatarUrl.isNotBlank()) {
-            AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
-                    .data(comment.user.avatarUrl)
-                    .crossfade(true)
-                    .build(),
-                contentDescription = comment.user.username,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.size(if (isReply) 24.dp else 28.dp).clip(CircleShape),
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .size(if (isReply) 24.dp else 28.dp)
-                    .clip(CircleShape)
-                    .background(AsuraSurfaceHigh),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Default.Person, contentDescription = null, tint = AsuraTextSubtle, modifier = Modifier.size(15.dp))
+        Row(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(onClick = onOpenProfile),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (comment.user.avatarUrl.isNotBlank()) {
+                AsyncImage(
+                    model = ImageRequest.Builder(LocalContext.current)
+                        .data(comment.user.avatarUrl)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = comment.user.username,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(if (isReply) 24.dp else 28.dp).clip(CircleShape),
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(if (isReply) 24.dp else 28.dp)
+                        .clip(CircleShape)
+                        .background(AsuraSurfaceHigh),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Default.Person, contentDescription = null, tint = AsuraTextSubtle, modifier = Modifier.size(15.dp))
+                }
             }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = comment.user.username,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (comment.user.isPremium) AsuraGold else Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = comment.user.username,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold,
-            color = if (comment.user.isPremium) AsuraGold else Color.White,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-        )
         if (comment.user.role.isNotBlank() && comment.user.role != "user") {
             Spacer(Modifier.width(6.dp))
             Text(
@@ -879,12 +1068,7 @@ private fun CommentBodyContent(
     }
 
     if (comment.content.isNotBlank()) {
-        Text(
-            text = comment.content,
-            fontSize = 13.sp,
-            lineHeight = 18.sp,
-            color = AsuraTextMuted,
-        )
+        FormattedCommentText(content = comment.content)
     }
     if (comment.mediaUrls.isNotEmpty()) {
         Spacer(Modifier.height(if (comment.content.isNotBlank()) 8.dp else 2.dp))
@@ -914,16 +1098,23 @@ private fun CommentBodyContent(
 private fun CommentActionsRow(
     comment: CommentItem,
     signedIn: Boolean,
-    isReply: Boolean,
     isOwner: Boolean,
     editing: Boolean,
     onVote: (Long, Int) -> Unit,
     onToggleReply: () -> Unit,
     onStartEdit: () -> Unit,
-    onDelete: () -> Unit,
+    onRequestDelete: () -> Unit,
+    onRequestReport: () -> Unit,
+    onBlockUser: () -> Unit,
+    onAddFriend: () -> Unit,
+    onViewLikes: () -> Unit,
+    onViewProfile: () -> Unit,
     onSignInPrompt: () -> Unit,
 ) {
+    var menuExpanded by remember { mutableStateOf(false) }
+
     Row(
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -940,43 +1131,111 @@ private fun CommentActionsRow(
             onClick = { if (signedIn) onVote(comment.id, -1) else onSignInPrompt() },
         )
 
-        if (!isReply) {
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .clickable(onClick = onToggleReply)
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                Icon(
-                    Icons.AutoMirrored.Filled.Reply,
-                    contentDescription = "Reply",
-                    tint = AsuraTextSubtle,
-                    modifier = Modifier.size(14.dp),
-                )
-                Text("Reply", fontSize = 11.sp, color = AsuraTextSubtle)
-            }
+        // Reply button enabled on BOTH top-level comments AND nested replies (1:1 with website)
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(4.dp))
+                .clickable(onClick = onToggleReply)
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Icon(
+                Icons.AutoMirrored.Filled.Reply,
+                contentDescription = "Reply",
+                tint = AsuraTextSubtle,
+                modifier = Modifier.size(14.dp),
+            )
+            Text("Reply", fontSize = 11.sp, color = AsuraTextSubtle)
         }
 
-        if (isOwner && !editing) {
-            Spacer(Modifier.weight(1f))
+        Spacer(Modifier.weight(1f))
+
+        // Website 3-dot more actions menu (Edit/Delete/View Likes for own; Profile/Add Friend/View Likes/Report/Block for others)
+        Box {
             Icon(
-                imageVector = Icons.Default.Edit,
-                contentDescription = "Edit comment",
+                imageVector = Icons.Default.MoreVert,
+                contentDescription = "Comment actions",
                 tint = AsuraTextSubtle,
                 modifier = Modifier
-                    .size(16.dp)
-                    .clickable(onClick = onStartEdit),
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .clickable { menuExpanded = true }
+                    .padding(2.dp),
             )
-            Icon(
-                imageVector = Icons.Default.DeleteOutline,
-                contentDescription = "Delete comment",
-                tint = AsuraDropped.copy(alpha = 0.85f),
-                modifier = Modifier
-                    .size(16.dp)
-                    .clickable(onClick = onDelete),
-            )
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+                containerColor = AsuraSurface,
+            ) {
+                if (isOwner && !editing) {
+                    DropdownMenuItem(
+                        text = { Text("Edit", color = Color.White, fontSize = 13.sp) },
+                        leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, tint = AsuraTextMuted, modifier = Modifier.size(17.dp)) },
+                        onClick = {
+                            menuExpanded = false
+                            onStartEdit()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("View Likes", color = Color.White, fontSize = 13.sp) },
+                        leadingIcon = { Icon(Icons.Outlined.ThumbUp, contentDescription = null, tint = AsuraTextMuted, modifier = Modifier.size(17.dp)) },
+                        onClick = {
+                            menuExpanded = false
+                            onViewLikes()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Delete", color = AsuraDropped, fontSize = 13.sp) },
+                        leadingIcon = { Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = AsuraDropped, modifier = Modifier.size(17.dp)) },
+                        onClick = {
+                            menuExpanded = false
+                            onRequestDelete()
+                        },
+                    )
+                } else {
+                    DropdownMenuItem(
+                        text = { Text("View Profile", color = Color.White, fontSize = 13.sp) },
+                        leadingIcon = { Icon(Icons.Default.Person, contentDescription = null, tint = AsuraTextMuted, modifier = Modifier.size(17.dp)) },
+                        onClick = {
+                            menuExpanded = false
+                            onViewProfile()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Add Friend", color = Color.White, fontSize = 13.sp) },
+                        leadingIcon = { Icon(Icons.Default.PersonAdd, contentDescription = null, tint = AsuraTextMuted, modifier = Modifier.size(17.dp)) },
+                        onClick = {
+                            menuExpanded = false
+                            onAddFriend()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("View Likes", color = Color.White, fontSize = 13.sp) },
+                        leadingIcon = { Icon(Icons.Outlined.ThumbUp, contentDescription = null, tint = AsuraTextMuted, modifier = Modifier.size(17.dp)) },
+                        onClick = {
+                            menuExpanded = false
+                            onViewLikes()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Report Comment", color = AsuraGold, fontSize = 13.sp) },
+                        leadingIcon = { Icon(Icons.Default.Flag, contentDescription = null, tint = AsuraGold, modifier = Modifier.size(17.dp)) },
+                        onClick = {
+                            menuExpanded = false
+                            onRequestReport()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Block User", color = AsuraDropped, fontSize = 13.sp) },
+                        leadingIcon = { Icon(Icons.Default.Block, contentDescription = null, tint = AsuraDropped, modifier = Modifier.size(17.dp)) },
+                        onClick = {
+                            menuExpanded = false
+                            onBlockUser()
+                        },
+                    )
+                }
+            }
         }
     }
 }
@@ -984,12 +1243,14 @@ private fun CommentActionsRow(
 @Composable
 private fun InlineReplyComposer(
     targetUsername: String,
+    initialMention: String,
     signedIn: Boolean,
+    onCancel: () -> Unit,
     onSubmit: (text: String, gifUrl: String?, imageUrl: String?) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var replyText by remember { mutableStateOf("") }
+    var replyText by remember(initialMention) { mutableStateOf(initialMention) }
     var replyGif by remember { mutableStateOf<String?>(null) }
     var replyImage by remember { mutableStateOf<String?>(null) }
     var replyUploading by remember { mutableStateOf(false) }
@@ -1017,6 +1278,27 @@ private fun InlineReplyComposer(
 
     Spacer(Modifier.height(8.dp))
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "Replying to @$targetUsername",
+                fontSize = 11.sp,
+                color = AsuraAccent,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = "Cancel",
+                fontSize = 11.sp,
+                color = AsuraTextSubtle,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable(onClick = onCancel)
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+            )
+        }
         if (preview != null) {
             MediaAttachmentPreview(
                 url = preview,

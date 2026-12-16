@@ -442,6 +442,45 @@ class AsuraClient(
         authedMutation(if (favorite) "POST" else "DELETE", "$base/api/gifs/favorite", body)
     }
 
+    /** Reports a comment to Asura moderators via POST /api/comments/{id}/report. */
+    fun reportComment(commentId: Long, reason: String, explanation: String = "") {
+        val body = buildJsonObject {
+            put("reason", reason)
+            if (explanation.isNotBlank()) put("explanation", explanation.trim())
+        }.toString()
+        authedMutation("POST", "$base/api/comments/$commentId/report", body)
+    }
+
+    /** Blocks a user from appearing in comments via POST /api/comments/blocks/{userId}. */
+    fun blockCommentUser(userId: Long) {
+        authedMutation("POST", "$base/api/comments/blocks/$userId", "{}")
+    }
+
+    /** Fetches users who upvoted ("up") or downvoted ("down") a comment. */
+    fun commentVoters(commentId: Long, type: String = "up"): List<CommentUser> {
+        val safeType = if (type == "down") "down" else "up"
+        val raw = get("$base/api/comments/$commentId/voters?type=$safeType")
+        val parsed = json.parseToJsonElement(raw)
+        val arr = when (parsed) {
+            is JsonArray -> parsed
+            is JsonObject -> parsed.array("data") ?: parsed.array("voters") ?: emptyList()
+            else -> emptyList()
+        }
+        return arr.mapNotNull { el ->
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val u = obj.obj("user") ?: obj
+            val username = u.string("username")
+            if (username.isBlank()) return@mapNotNull null
+            CommentUser(
+                id = u.number("id").toLong(),
+                username = username,
+                avatarUrl = u.string("profile_picture_url").ifBlank { u.string("profile_picture") },
+                role = u.string("role"),
+                isPremium = u.bool("is_premium"),
+            )
+        }
+    }
+
     fun editComment(commentId: Long, content: String): CommentItem? {
         val body = buildJsonObject { put("content", content.trim()) }.toString()
         val raw = authedMutation("PUT", "$base/api/comments/$commentId", body)

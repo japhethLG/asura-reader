@@ -15,6 +15,7 @@ import app.asura.reader.data.remote.BrowseFilter
 import app.asura.reader.data.remote.BrowsePage
 import app.asura.reader.data.remote.CommentItem
 import app.asura.reader.data.remote.CommentTarget
+import app.asura.reader.data.remote.CommentUser
 import app.asura.reader.data.remote.CommentsPage
 import app.asura.reader.data.remote.ConversationSummary
 import app.asura.reader.data.remote.DailyTokenStatus
@@ -311,6 +312,15 @@ class LibraryRepository(
 
     suspend fun setFavoriteGif(sourceUrl: String, favorite: Boolean) =
         withContext(Dispatchers.IO) { api.setFavoriteGif(sourceUrl, favorite) }
+
+    suspend fun reportComment(commentId: Long, reason: String, explanation: String = "") =
+        withContext(Dispatchers.IO) { api.reportComment(commentId, reason, explanation) }
+
+    suspend fun blockCommentUser(userId: Long) =
+        withContext(Dispatchers.IO) { api.blockCommentUser(userId) }
+
+    suspend fun commentVoters(commentId: Long, type: String = "up"): List<CommentUser> =
+        withContext(Dispatchers.IO) { api.commentVoters(commentId, type) }
 
     suspend fun editComment(commentId: Long, content: String): CommentItem? =
         withContext(Dispatchers.IO) { api.editComment(commentId, content) }

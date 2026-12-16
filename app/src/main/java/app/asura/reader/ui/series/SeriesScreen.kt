@@ -100,6 +100,7 @@ import app.asura.reader.data.remote.CommentTarget
 import app.asura.reader.data.remote.chapterKey
 import app.asura.reader.data.remote.chapterLabel
 import app.asura.reader.ui.common.AsuraSegmentedTabs
+import app.asura.reader.ui.common.CommentCallbacks
 import app.asura.reader.ui.common.CommentCard
 import app.asura.reader.ui.common.CommentComposerBar
 import app.asura.reader.ui.common.CommentSort
@@ -152,6 +153,7 @@ fun SeriesScreen(
     onAuthorClick: (String) -> Unit = {},
     onArtistClick: (String) -> Unit = {},
     onOpenLogin: () -> Unit = {},
+    onOpenProfile: (String) -> Unit = {},
 ) {
     val viewModel: SeriesViewModel = appViewModel(key = "series-$routeId-$slug") {
         SeriesViewModel(routeId, slug)
@@ -229,6 +231,7 @@ fun SeriesScreen(
                             if (session == null) onOpenLogin() else showRateDialog = true
                         },
                         onOpenLogin = onOpenLogin,
+                        onOpenProfile = onOpenProfile,
                         onGenreClick = onGenreClick,
                         onAuthorClick = onAuthorClick,
                         onArtistClick = onArtistClick,
@@ -293,6 +296,7 @@ private fun SeriesBody(
     onCoverClick: () -> Unit,
     onRateClick: () -> Unit,
     onOpenLogin: () -> Unit,
+    onOpenProfile: (String) -> Unit,
     onGenreClick: (String) -> Unit,
     onAuthorClick: (String) -> Unit,
     onArtistClick: (String) -> Unit,
@@ -587,22 +591,30 @@ private fun SeriesBody(
                 }
 
                 else -> {
+                    val commentCallbacks = CommentCallbacks(
+                        onVote = { id, v -> scope.launch { commentsController.vote(id, v) } },
+                        onToggleReplies = { c -> scope.launch { commentsController.toggleReplies(c) } },
+                        onReply = { parentId, text, gifUrl, imageUrl ->
+                            scope.launch { commentsController.post(text, parentId, gifUrl, imageUrl) }
+                        },
+                        onEdit = { id, text -> scope.launch { commentsController.edit(id, text) } },
+                        onDelete = { id -> scope.launch { commentsController.delete(id) } },
+                        onReport = { id, reason, note -> scope.launch { commentsController.report(id, reason, note) } },
+                        onBlock = { uid, uname -> scope.launch { commentsController.blockUser(uid, uname) } },
+                        onAddFriend = { uname -> scope.launch { commentsController.addFriend(uname) } },
+                        onOpenProfile = onOpenProfile,
+                        onSignInPrompt = onOpenLogin,
+                    )
                     items(commentsController.items, key = { "c-${it.id}" }) { comment ->
                         Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
                             CommentCard(
                                 comment = comment,
                                 replies = commentsController.expandedReplies[comment.id] ?: comment.replies,
+                                repliesExpanded = comment.id in commentsController.shownReplyThreads,
                                 repliesLoading = comment.id in commentsController.loadingReplies,
                                 currentUserId = session?.userId,
                                 signedIn = session != null,
-                                onVote = { id, v -> scope.launch { commentsController.vote(id, v) } },
-                                onLoadReplies = { scope.launch { commentsController.loadReplies(comment.id) } },
-                                onReply = { parentId, text, gifUrl, imageUrl ->
-                                    scope.launch { commentsController.post(text, parentId, gifUrl, imageUrl) }
-                                },
-                                onEdit = { id, text -> scope.launch { commentsController.edit(id, text) } },
-                                onDelete = { id -> scope.launch { commentsController.delete(id) } },
-                                onSignInPrompt = onOpenLogin,
+                                callbacks = commentCallbacks,
                             )
                         }
                     }

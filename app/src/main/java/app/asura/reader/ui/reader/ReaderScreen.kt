@@ -165,6 +165,7 @@ fun ReaderScreen(
     onNavigate: (Double) -> Unit,
     onOpenSeries: (String) -> Unit = {},
     onOpenLogin: () -> Unit = {},
+    onOpenProfile: (String) -> Unit = {},
 ) {
     val viewModel: ReaderViewModel = appViewModel(key = "reader-$seriesId-$number") {
         ReaderViewModel(seriesId, number)
@@ -912,6 +913,7 @@ fun ReaderScreen(
             title = "Ch. ${number.chapterKey()} Comments",
             target = CommentTarget.Chapter(viewModel.chapterId),
             onSignIn = onOpenLogin,
+            onOpenProfile = onOpenProfile,
             onDismiss = { showCommentsSheet = false },
         )
     }

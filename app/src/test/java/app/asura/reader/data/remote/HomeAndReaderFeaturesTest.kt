@@ -4,6 +4,7 @@ import app.asura.reader.data.local.ChapterRow
 import app.asura.reader.data.local.SeriesRow
 import app.asura.reader.data.work.DailyTokenPolicy
 import app.asura.reader.data.work.DynamicUpdatePlanner
+import app.asura.reader.ui.common.CommentRichText
 import app.asura.reader.data.work.NewChapterDetector
 import app.asura.reader.ui.reader.ChapterNeighbors
 import app.asura.reader.util.formatCompactCount
@@ -409,5 +410,26 @@ class HomeAndReaderFeaturesTest {
         assertEquals(1, gifs.size)
         assertEquals("Yo Satoru", gifs[0].title)
         assertEquals("https://cdn.asurascans.com/asura-images/gifs/abf7aa.webp", gifs[0].url)
+    }
+
+    @Test
+    fun parsesRichCommentFormattingMentionsAndSpoilers() {
+        val segs = CommentRichText.parse("Hey @M_E_D **peak** *chapter* ~~old~~ ||secret ending||!")
+        assertEquals(
+            listOf(
+                CommentRichText.Segment.Plain("Hey "),
+                CommentRichText.Segment.Mention("M_E_D"),
+                CommentRichText.Segment.Plain(" "),
+                CommentRichText.Segment.Bold("peak"),
+                CommentRichText.Segment.Plain(" "),
+                CommentRichText.Segment.Italic("chapter"),
+                CommentRichText.Segment.Plain(" "),
+                CommentRichText.Segment.Strike("old"),
+                CommentRichText.Segment.Plain(" "),
+                CommentRichText.Segment.Spoiler("secret ending"),
+                CommentRichText.Segment.Plain("!"),
+            ),
+            segs,
+        )
     }
 }
