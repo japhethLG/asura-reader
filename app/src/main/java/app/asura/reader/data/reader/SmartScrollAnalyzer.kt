@@ -78,6 +78,12 @@ data class SmartScrollConfig(
     val gazeScanRate: GazeScanRate = GazeScanRate.Balanced,
     val gazeDarkRoomFallback: Boolean = true, // Keep scrolling if room is too dark to detect face
     val gazeLowBatteryPercent: Int = 20,      // 0 (off) or 10..50%: shut off camera below this when unplugged
+    // Modular hands-free labs (opt-in)
+    val eyeHeightPacingEnabled: Boolean = false,
+    val eyePacingStrength: EyePacingStrength = EyePacingStrength.Balanced,
+    val gazeMicroRewindEnabled: Boolean = true,
+    val sleepDriftEnabled: Boolean = false,
+    val sleepDriftSeconds: Int = 20,          // 10..60s sustained doze + still phone before stopping
 ) {
     fun coerced(): SmartScrollConfig {
         var top = focusTopInset.coerceIn(0f, 0.45f)
@@ -99,6 +105,7 @@ data class SmartScrollConfig(
             gazeAngleThresholdDeg = gazeAngleThresholdDeg.coerceIn(15, 40),
             gazeEyeThreshold = gazeEyeThreshold.coerceIn(0.35f, 0.80f),
             gazeLowBatteryPercent = if (gazeLowBatteryPercent <= 0) 0 else gazeLowBatteryPercent.coerceIn(10, 50),
+            sleepDriftSeconds = sleepDriftSeconds.coerceIn(10, 60),
         )
     }
 

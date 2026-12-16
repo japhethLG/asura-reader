@@ -1,6 +1,8 @@
 package app.asura.reader.data.local
 
 import android.content.Context
+import app.asura.reader.data.reader.AmbilightIntensity
+import app.asura.reader.data.reader.EyePacingStrength
 import app.asura.reader.data.reader.GazeEngine
 import app.asura.reader.data.reader.GazeScanRate
 import app.asura.reader.data.reader.SmartScrollConfig
@@ -44,6 +46,7 @@ data class ReaderSettings(
     val preloadNextChapter: Boolean = true,
     val brightness: Float = -1f, // -1f = system default, 0.05f..1.0f = custom
     val colorFilter: ColorFilterMode = ColorFilterMode.None,
+    val panelAmbilight: AmbilightIntensity = AmbilightIntensity.Off,
     val cropMargins: Boolean = false,
     val showPercentBadge: Boolean = true,
 )
@@ -72,6 +75,12 @@ class ReaderPrefs(context: Context) {
         val gazeEngineName = prefs.getString(KEY_GAZE_ENGINE, GazeEngine.MlKit.name)
         val gazeEngine = GazeEngine.entries.firstOrNull { it.name == gazeEngineName }
             ?: GazeEngine.MlKit
+        val eyeStrengthName = prefs.getString(KEY_EYE_PACING_STRENGTH, EyePacingStrength.Balanced.name)
+        val eyeStrength = EyePacingStrength.entries.firstOrNull { it.name == eyeStrengthName }
+            ?: EyePacingStrength.Balanced
+        val ambilightName = prefs.getString(KEY_PANEL_AMBILIGHT, AmbilightIntensity.Off.name)
+        val ambilight = AmbilightIntensity.entries.firstOrNull { it.name == ambilightName }
+            ?: AmbilightIntensity.Off
         val smartScroll = SmartScrollConfig(
             skipMultiplier = prefs.getFloat(KEY_SMART_SKIP_MULT, 2.75f),
             artMultiplier = prefs.getFloat(KEY_SMART_ART_MULT, 1.35f),
@@ -92,6 +101,11 @@ class ReaderPrefs(context: Context) {
             gazeScanRate = scanRate,
             gazeDarkRoomFallback = prefs.getBoolean(KEY_GAZE_DARK_FALLBACK, true),
             gazeLowBatteryPercent = prefs.getInt(KEY_GAZE_LOW_BATTERY_PCT, 20),
+            eyeHeightPacingEnabled = prefs.getBoolean(KEY_EYE_PACING_ENABLED, false),
+            eyePacingStrength = eyeStrength,
+            gazeMicroRewindEnabled = prefs.getBoolean(KEY_GAZE_MICRO_REWIND, true),
+            sleepDriftEnabled = prefs.getBoolean(KEY_SLEEP_DRIFT_ENABLED, false),
+            sleepDriftSeconds = prefs.getInt(KEY_SLEEP_DRIFT_SECONDS, 20),
         ).coerced()
         val rawBrightness = prefs.getFloat(KEY_BRIGHTNESS, -1f)
         return ReaderSettings(
@@ -110,6 +124,7 @@ class ReaderPrefs(context: Context) {
             preloadNextChapter = prefs.getBoolean(KEY_PRELOAD_NEXT, true),
             brightness = if (rawBrightness < 0f) -1f else rawBrightness.coerceIn(0.05f, 1.0f),
             colorFilter = filter,
+            panelAmbilight = ambilight,
             cropMargins = prefs.getBoolean(KEY_CROP_MARGINS, false),
             showPercentBadge = prefs.getBoolean(KEY_SHOW_PERCENT_BADGE, true),
         )
@@ -150,10 +165,16 @@ class ReaderPrefs(context: Context) {
             .putString(KEY_GAZE_SCAN_RATE, sc.gazeScanRate.name)
             .putBoolean(KEY_GAZE_DARK_FALLBACK, sc.gazeDarkRoomFallback)
             .putInt(KEY_GAZE_LOW_BATTERY_PCT, sc.gazeLowBatteryPercent)
+            .putBoolean(KEY_EYE_PACING_ENABLED, sc.eyeHeightPacingEnabled)
+            .putString(KEY_EYE_PACING_STRENGTH, sc.eyePacingStrength.name)
+            .putBoolean(KEY_GAZE_MICRO_REWIND, sc.gazeMicroRewindEnabled)
+            .putBoolean(KEY_SLEEP_DRIFT_ENABLED, sc.sleepDriftEnabled)
+            .putInt(KEY_SLEEP_DRIFT_SECONDS, sc.sleepDriftSeconds)
             .putBoolean(KEY_AUTO_NEXT, next.autoNextChapter)
             .putBoolean(KEY_PRELOAD_NEXT, next.preloadNextChapter)
             .putFloat(KEY_BRIGHTNESS, next.brightness)
             .putString(KEY_COLOR_FILTER, next.colorFilter.name)
+            .putString(KEY_PANEL_AMBILIGHT, next.panelAmbilight.name)
             .putBoolean(KEY_CROP_MARGINS, next.cropMargins)
             .putBoolean(KEY_SHOW_PERCENT_BADGE, next.showPercentBadge)
             .apply()
@@ -189,10 +210,16 @@ class ReaderPrefs(context: Context) {
         private const val KEY_GAZE_SCAN_RATE = "gaze_scan_rate"
         private const val KEY_GAZE_DARK_FALLBACK = "gaze_dark_fallback"
         private const val KEY_GAZE_LOW_BATTERY_PCT = "gaze_low_battery_pct"
+        private const val KEY_EYE_PACING_ENABLED = "eye_pacing_enabled"
+        private const val KEY_EYE_PACING_STRENGTH = "eye_pacing_strength"
+        private const val KEY_GAZE_MICRO_REWIND = "gaze_micro_rewind"
+        private const val KEY_SLEEP_DRIFT_ENABLED = "sleep_drift_enabled"
+        private const val KEY_SLEEP_DRIFT_SECONDS = "sleep_drift_seconds"
         private const val KEY_AUTO_NEXT = "auto_next_chapter"
         private const val KEY_PRELOAD_NEXT = "preload_next_chapter"
         private const val KEY_BRIGHTNESS = "brightness"
         private const val KEY_COLOR_FILTER = "color_filter"
+        private const val KEY_PANEL_AMBILIGHT = "panel_ambilight"
         private const val KEY_CROP_MARGINS = "crop_margins"
         private const val KEY_SHOW_PERCENT_BADGE = "show_percent_badge"
     }

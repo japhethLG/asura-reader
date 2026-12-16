@@ -1,5 +1,7 @@
 package app.asura.reader.data.local
 
+import app.asura.reader.data.reader.AmbilightIntensity
+import app.asura.reader.data.reader.EyePacingStrength
 import app.asura.reader.data.reader.GazeEngine
 import app.asura.reader.data.reader.GazeScanRate
 import app.asura.reader.data.reader.SmartTransitionPace
@@ -122,10 +124,16 @@ object BackupManager {
                 put("gazeScanRate", reader.smartScroll.gazeScanRate.name)
                 put("gazeDarkRoomFallback", reader.smartScroll.gazeDarkRoomFallback)
                 put("gazeLowBatteryPercent", reader.smartScroll.gazeLowBatteryPercent)
+                put("eyeHeightPacingEnabled", reader.smartScroll.eyeHeightPacingEnabled)
+                put("eyePacingStrength", reader.smartScroll.eyePacingStrength.name)
+                put("gazeMicroRewindEnabled", reader.smartScroll.gazeMicroRewindEnabled)
+                put("sleepDriftEnabled", reader.smartScroll.sleepDriftEnabled)
+                put("sleepDriftSeconds", reader.smartScroll.sleepDriftSeconds)
                 put("autoNextChapter", reader.autoNextChapter)
                 put("preloadNextChapter", reader.preloadNextChapter)
                 put("brightness", reader.brightness)
                 put("colorFilter", reader.colorFilter.name)
+                put("panelAmbilight", reader.panelAmbilight.name)
                 put("cropMargins", reader.cropMargins)
                 put("showPercentBadge", reader.showPercentBadge)
             })
@@ -252,11 +260,19 @@ object BackupManager {
                             ?: cur.smartScroll.gazeScanRate,
                         gazeDarkRoomFallback = o.bool("gazeDarkRoomFallback") ?: cur.smartScroll.gazeDarkRoomFallback,
                         gazeLowBatteryPercent = o.int("gazeLowBatteryPercent") ?: cur.smartScroll.gazeLowBatteryPercent,
+                        eyeHeightPacingEnabled = o.bool("eyeHeightPacingEnabled") ?: cur.smartScroll.eyeHeightPacingEnabled,
+                        eyePacingStrength = EyePacingStrength.entries.firstOrNull { it.name == o.str("eyePacingStrength") }
+                            ?: cur.smartScroll.eyePacingStrength,
+                        gazeMicroRewindEnabled = o.bool("gazeMicroRewindEnabled") ?: cur.smartScroll.gazeMicroRewindEnabled,
+                        sleepDriftEnabled = o.bool("sleepDriftEnabled") ?: cur.smartScroll.sleepDriftEnabled,
+                        sleepDriftSeconds = o.int("sleepDriftSeconds") ?: cur.smartScroll.sleepDriftSeconds,
                     ).coerced(),
                     autoNextChapter = o.bool("autoNextChapter") ?: cur.autoNextChapter,
                     preloadNextChapter = o.bool("preloadNextChapter") ?: cur.preloadNextChapter,
                     brightness = o.dbl("brightness")?.toFloat() ?: cur.brightness,
                     colorFilter = ColorFilterMode.entries.firstOrNull { it.name == o.str("colorFilter") } ?: cur.colorFilter,
+                    panelAmbilight = AmbilightIntensity.entries.firstOrNull { it.name == o.str("panelAmbilight") }
+                        ?: cur.panelAmbilight,
                     cropMargins = o.bool("cropMargins") ?: cur.cropMargins,
                     showPercentBadge = o.bool("showPercentBadge") ?: cur.showPercentBadge,
                 )

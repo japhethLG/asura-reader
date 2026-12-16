@@ -52,6 +52,15 @@ enum class GazeAttentionStatus {
     Unavailable,
 }
 
+/** Live gaze telemetry snapshot emitted alongside [GazeAttentionStatus] for optional Eye-Height & Sleep-Drift modules. */
+data class GazeTelemetry(
+    val status: GazeAttentionStatus = GazeAttentionStatus.Off,
+    val facePresent: Boolean = false,
+    val eyesClosed: Boolean = false,
+    val verticalGaze: Float = 0f, // -1 (looking up) .. +1 (looking down), MediaPipe only
+    val hasVerticalGaze: Boolean = false,
+)
+
 /** Pure-JVM snapshot of one front-camera frame for deterministic unit testing. */
 data class GazeFrameSample(
     val facePresent: Boolean,
@@ -60,6 +69,8 @@ data class GazeFrameSample(
     val leftEyeOpen: Float? = null,
     val rightEyeOpen: Float? = null,
     val eyeGazeOffCenter: Float = 0f, // 0..1 eye-gaze deflection from MediaPipe blendshapes (0 for ML Kit)
+    val verticalGaze: Float = 0f,     // -1 (up) .. +1 (down), MediaPipe only
+    val hasVerticalGaze: Boolean = false,
     val avgLuma: Float = 128f,
     val nowMs: Long = 0L,
 )
@@ -223,6 +234,8 @@ class GazeAttentionController(
     private val evaluator = GazeAttentionEvaluator()
     private val _status = MutableStateFlow(GazeAttentionStatus.Off)
     val status: StateFlow<GazeAttentionStatus> = _status.asStateFlow()
+    private val _telemetry = MutableStateFlow(GazeTelemetry())
+    val telemetry: StateFlow<GazeTelemetry> = _telemetry.asStateFlow()
 
     private val processing = AtomicBoolean(false)
     private val lastAnalyzedMs = AtomicLong(0L)
@@ -266,6 +279,7 @@ class GazeAttentionController(
             unbindCamera()
             evaluator.reset(GazeAttentionStatus.Off)
             _status.value = GazeAttentionStatus.Off
+            _telemetry.value = GazeTelemetry(status = GazeAttentionStatus.Off)
             return
         }
 
@@ -286,6 +300,7 @@ class GazeAttentionController(
         unregisterBatteryReceiver()
         unbindCamera()
         _status.value = GazeAttentionStatus.Off
+        _telemetry.value = GazeTelemetry(status = GazeAttentionStatus.Off)
         runCatching { mlKitDetector?.close() }
         mlKitDetector = null
         runCatching { mediaPipeLandmarker?.close() }
@@ -453,6 +468,7 @@ class GazeAttentionController(
                 val sample = mediaPipeResultToSample(result, avgLuma, nowMs)
                 val next = synchronized(evaluator) { evaluator.onSample(sample, activeConfig) }
                 if (_status.value != next) _status.value = next
+                publishTelemetry(next, sample)
             }
         } catch (err: Exception) {
             Log.w(TAG, "MediaPipe frame error: ${err.message}")
@@ -486,6 +502,7 @@ class GazeAttentionController(
         }
         val (leftOpen, rightOpen) = MediaPipeGazeMath.extractEyeOpenProbabilities(blendshapes)
         val eyeGazeOff = MediaPipeGazeMath.computeEyeGazeOffCenter(blendshapes)
+        val vertGaze = EyeHeightPacer.extractVerticalGaze(blendshapes)
         return GazeFrameSample(
             facePresent = true,
             yawDeg = yawDeg,
@@ -493,6 +510,8 @@ class GazeAttentionController(
             leftEyeOpen = leftOpen,
             rightEyeOpen = rightOpen,
             eyeGazeOffCenter = eyeGazeOff,
+            verticalGaze = vertGaze,
+            hasVerticalGaze = blendshapes.isNotEmpty(),
             avgLuma = avgLuma,
             nowMs = nowMs,
         )
@@ -543,6 +562,7 @@ class GazeAttentionController(
                     }
                     val next = synchronized(evaluator) { evaluator.onSample(sample, activeConfig) }
                     if (_status.value != next) _status.value = next
+                    publishTelemetry(next, sample)
                 }
             }
             .addOnFailureListener(analysisExecutor) { err ->
@@ -552,6 +572,21 @@ class GazeAttentionController(
                 processing.set(false)
                 imageProxy.close()
             }
+    }
+
+    private fun publishTelemetry(status: GazeAttentionStatus, sample: GazeFrameSample) {
+        val eyesClosed = sample.facePresent &&
+            sample.leftEyeOpen != null &&
+            sample.rightEyeOpen != null &&
+            sample.leftEyeOpen < GazeAttentionEvaluator.EYE_CLOSED_THRESHOLD &&
+            sample.rightEyeOpen < GazeAttentionEvaluator.EYE_CLOSED_THRESHOLD
+        _telemetry.value = GazeTelemetry(
+            status = status,
+            facePresent = sample.facePresent,
+            eyesClosed = eyesClosed,
+            verticalGaze = sample.verticalGaze,
+            hasVerticalGaze = sample.hasVerticalGaze,
+        )
     }
 
     private fun pickPrimaryFace(faces: List<Face>): Face? =

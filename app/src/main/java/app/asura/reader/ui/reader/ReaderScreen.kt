@@ -17,6 +17,7 @@ import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
@@ -98,6 +99,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -141,10 +143,19 @@ import app.asura.reader.data.local.ColorFilterMode
 import app.asura.reader.data.local.ReaderSettings
 import app.asura.reader.data.local.ReadingMode
 import app.asura.reader.data.local.ReadingWidth
+import app.asura.reader.data.reader.AmbilightIntensity
+import app.asura.reader.data.reader.AmbilightSlice
+import app.asura.reader.data.reader.DeviceStillnessMonitor
+import app.asura.reader.data.reader.EyeHeightPacer
 import app.asura.reader.data.reader.FocusSlice
 import app.asura.reader.data.reader.GazeAttentionController
 import app.asura.reader.data.reader.GazeAttentionStatus
+import app.asura.reader.data.reader.PanelAmbilightMath
+import app.asura.reader.data.reader.PanelAmbilightSampler
 import app.asura.reader.data.reader.ScrollPaceZone
+import app.asura.reader.data.reader.SleepDriftBookmark
+import app.asura.reader.data.reader.SleepDriftBookmarkStore
+import app.asura.reader.data.reader.SleepDriftEvaluator
 import app.asura.reader.data.reader.SmartScrollAnalyzer
 import app.asura.reader.data.reader.SmartScrollMath
 import app.asura.reader.data.reader.Tile
@@ -248,6 +259,7 @@ fun ReaderScreen(
     val latestStrips by rememberUpdatedState(strips)
     val latestPages by rememberUpdatedState(pages)
     val isPagedMode = settings.readingMode != ReadingMode.Vertical
+    val latestIsPagedMode by rememberUpdatedState(isPagedMode)
     val pagerState = rememberPagerState(pageCount = { (pages.size + 1).coerceAtLeast(1) })
 
     val density = LocalDensity.current
@@ -258,6 +270,7 @@ fun ReaderScreen(
     val contentWidthPx = (screenWidthPx * settings.width.fraction).toInt().coerceAtLeast(1)
 
     val stripStarts = remember(strips, contentWidthPx) { cumulativeHeights(strips, contentWidthPx) }
+    val latestStripStarts by rememberUpdatedState(stripStarts)
     val totalHeightPx = remember(strips, stripStarts, contentWidthPx) {
         if (strips.isEmpty()) {
             1
@@ -270,6 +283,14 @@ fun ReaderScreen(
             }
             (stripStarts.last() + lastH).coerceAtLeast(1)
         }
+    }
+    val latestTotalHeightPx by rememberUpdatedState(totalHeightPx)
+    fun currentScrollPixelOffset(): Int {
+        val starts = latestStripStarts
+        val total = latestTotalHeightPx
+        if (latestIsPagedMode || starts.isEmpty()) return 0
+        val idx = listState.firstVisibleItemIndex
+        return (starts.getOrElse(idx) { total } + listState.firstVisibleItemScrollOffset).coerceIn(0, total)
     }
 
     val maxScrollPx = (totalHeightPx - screenHeightPx).coerceAtLeast(1)
@@ -308,12 +329,204 @@ fun ReaderScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val gazeController = remember(context) { GazeAttentionController(context) }
     val gazeStatus by gazeController.status.collectAsStateWithLifecycle()
-    DisposableEffect(gazeController) {
-        onDispose { gazeController.release() }
+    val gazeTelemetry by gazeController.telemetry.collectAsStateWithLifecycle()
+
+    // Modular Lab 1: Eye-Height Paced Scroll + Micro-Rewind on Resume
+    val eyePacer = remember(number) { EyeHeightPacer() }
+    var eyePaceMultiplier by remember(number) { mutableFloatStateOf(1.0f) }
+    var gazeAwayStartedMs by remember(number) { mutableStateOf(0L) }
+
+    // Modular Lab 2: Sleep-Drift Protection (motionless phone + eyes closed/away)
+    val stillnessMonitor = remember(context) { DeviceStillnessMonitor(context) }
+    val sleepDriftEvaluator = remember(number) { SleepDriftEvaluator() }
+    val sleepDriftStore = remember(context) { SleepDriftBookmarkStore(context) }
+    var sleepDriftRewindPx by remember(number) { mutableStateOf<Int?>(null) }
+    var sleepDriftReleaseWakeLock by remember(number) { mutableStateOf(false) }
+
+    // Modular Lab 3: Panel Ambilight (dominant focus-zone accent color)
+    var ambientArgb by remember(number) { mutableIntStateOf(PanelAmbilightMath.NEUTRAL_DARK_ARGB) }
+
+    DisposableEffect(gazeController, stillnessMonitor) {
+        onDispose {
+            gazeController.release()
+            stillnessMonitor.release()
+        }
     }
-    LaunchedEffect(gazeStatus) {
-        gazeAwayState = gazeStatus == GazeAttentionStatus.Away
+
+    // Surface any overnight Sleep-Drift bookmark for this chapter when opened.
+    LaunchedEffect(seriesId, number) {
+        val saved = sleepDriftStore.forChapter(seriesId, number)
+        if (saved != null) sleepDriftRewindPx = saved.scrollPx
     }
+
+    LaunchedEffect(gazeStatus, settings.smartScroll.gazeMicroRewindEnabled, isPagedMode) {
+        val nowAway = gazeStatus == GazeAttentionStatus.Away
+        val wasAway = gazeAwayState
+        gazeAwayState = nowAway
+        if (nowAway && !wasAway) {
+            gazeAwayStartedMs = android.os.SystemClock.elapsedRealtime()
+        } else if (!nowAway && wasAway) {
+            val awayMs = if (gazeAwayStartedMs > 0L) {
+                android.os.SystemClock.elapsedRealtime() - gazeAwayStartedMs
+            } else {
+                0L
+            }
+            gazeAwayStartedMs = 0L
+            if (gazeStatus == GazeAttentionStatus.Attentive &&
+                settings.smartScroll.gazeMicroRewindEnabled &&
+                !isPagedMode &&
+                autoScrolling &&
+                !autoScrollPaused
+            ) {
+                val rewindPx = EyeHeightPacer.microRewindPx(awayMs, screenHeightPx)
+                if (rewindPx > 0) {
+                    runCatching { listState.animateScrollBy(-rewindPx.toFloat()) }
+                }
+            }
+        }
+    }
+
+    // Eye-Height Paced Scroll feed (MediaPipe vertical gaze -> speed multiplier).
+    LaunchedEffect(
+        gazeTelemetry,
+        autoScrolling,
+        settings.smartScroll.eyeHeightPacingEnabled,
+        settings.smartScroll.eyePacingStrength,
+    ) {
+        if (!autoScrolling ||
+            !settings.smartScroll.gazePauseEnabled ||
+            !settings.smartScroll.eyeHeightPacingEnabled ||
+            !gazeTelemetry.hasVerticalGaze ||
+            gazeTelemetry.status != GazeAttentionStatus.Attentive
+        ) {
+            if (!autoScrolling || !settings.smartScroll.eyeHeightPacingEnabled) {
+                eyePacer.reset()
+            }
+            eyePaceMultiplier = 1.0f
+        } else {
+            eyePaceMultiplier = eyePacer.onSample(
+                rawVerticalGaze = gazeTelemetry.verticalGaze,
+                strength = settings.smartScroll.eyePacingStrength,
+            )
+        }
+    }
+
+    // Sleep-Drift Protection loop: stops scrolling & releases keepScreenOn when user dozes off.
+    LaunchedEffect(
+        autoScrolling,
+        autoScrollPaused,
+        settings.smartScroll.gazePauseEnabled,
+        settings.smartScroll.sleepDriftEnabled,
+        settings.smartScroll.sleepDriftSeconds,
+        isPagedMode,
+    ) {
+        val active = autoScrolling &&
+            !autoScrollPaused &&
+            settings.smartScroll.gazePauseEnabled &&
+            settings.smartScroll.sleepDriftEnabled
+        stillnessMonitor.setActive(active)
+        if (!active) return@LaunchedEffect
+
+        sleepDriftReleaseWakeLock = false
+        val startPx = currentScrollPixelOffset()
+        sleepDriftEvaluator.reset(startPx)
+        while (true) {
+            delay(1_000L)
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            val curPx = currentScrollPixelOffset()
+            val rewindPx = sleepDriftEvaluator.onTick(
+                telemetry = gazeController.telemetry.value,
+                phoneStillMs = stillnessMonitor.stillDurationMs(nowMs),
+                currentScrollPx = curPx,
+                timeoutSec = settings.smartScroll.sleepDriftSeconds,
+                nowMs = nowMs,
+            )
+            if (rewindPx != null) {
+                sleepDriftStore.save(
+                    SleepDriftBookmark(
+                        seriesId = seriesId,
+                        chapterNumber = number,
+                        scrollPx = rewindPx,
+                        savedAtMs = System.currentTimeMillis(),
+                    ),
+                )
+                autoScrolling = false
+                autoScrollPaused = false
+                autoScrollHeld = false
+                autoScrollZone = null
+                subPixelOffset = 0f
+                sleepDriftReleaseWakeLock = true
+                sleepDriftRewindPx = rewindPx
+                stillnessMonitor.setActive(false)
+                break
+            }
+        }
+    }
+
+    // Panel Ambilight sampler & live focus-zone color evaluator (works with or without Auto-Scroll).
+    LaunchedEffect(settings.panelAmbilight, strips, pages, contentWidthPx, isPagedMode) {
+        if (settings.panelAmbilight == AmbilightIntensity.Off) {
+            ambientArgb = PanelAmbilightMath.NEUTRAL_DARK_ARGB
+            return@LaunchedEffect
+        }
+        while (true) {
+            if (isPagedMode) {
+                val pIdx = pagerState.currentPage
+                val file = pages.getOrNull(pIdx)?.file
+                if (file != null) {
+                    val key = PanelAmbilightSampler.tileKey(file, -1)
+                    val bands = PanelAmbilightSampler.getCached(key) ?: PanelAmbilightSampler.sampleIfNeeded(key) {
+                        TileCache.get("paged:${file.absolutePath}") ?: withContext(Dispatchers.Default) {
+                            runCatching {
+                                val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 8 }
+                                android.graphics.BitmapFactory.decodeFile(file.path, opts)
+                            }.getOrNull()
+                        }
+                    }
+                    if (bands != null) {
+                        ambientArgb = PanelAmbilightMath.evaluateFocusColor(
+                            listOf(AmbilightSlice(bands, 0f, 1f, 1000f)),
+                        )
+                    }
+                }
+            } else if (strips.isNotEmpty()) {
+                val info = listState.layoutInfo
+                val vpStart = info.viewportStartOffset.toFloat()
+                val vpH = (info.viewportEndOffset - info.viewportStartOffset).toFloat().coerceAtLeast(1f)
+                val fTop = vpStart + vpH * 0.12f
+                val fBot = vpStart + vpH * 0.88f
+                val slices = ArrayList<AmbilightSlice>(4)
+                for (item in info.visibleItemsInfo) {
+                    val strip = strips.getOrNull(item.index) ?: continue
+                    val file = strip.file ?: continue
+                    val itemTop = item.offset.toFloat()
+                    val itemSize = item.size.toFloat().coerceAtLeast(1f)
+                    val ovTop = maxOf(fTop, itemTop)
+                    val ovBot = minOf(fBot, itemTop + itemSize)
+                    if (ovBot <= ovTop) continue
+                    val key = PanelAmbilightSampler.tileKey(file, strip.tile.top)
+                    val bands = PanelAmbilightSampler.getCached(key) ?: PanelAmbilightSampler.sampleIfNeeded(key) {
+                        val sample = Tiles.sampleFor(strip.pageWidth, contentWidthPx)
+                        val cacheKey = "${file.absolutePath}:${strip.tile.top}:$sample"
+                        TileCache.get(cacheKey) ?: withContext(Dispatchers.Default) {
+                            Tiles.decode(file, strip.tile, 4)
+                        }
+                    } ?: continue
+                    slices += AmbilightSlice(
+                        bandColors = bands,
+                        startFrac = (ovTop - itemTop) / itemSize,
+                        endFrac = (ovBot - itemTop) / itemSize,
+                        overlapPx = ovBot - ovTop,
+                    )
+                }
+                if (slices.isNotEmpty()) {
+                    ambientArgb = PanelAmbilightMath.evaluateFocusColor(slices)
+                }
+            }
+            delay(260L)
+        }
+    }
+
     LaunchedEffect(
         autoScrolling,
         autoScrollPaused,
@@ -325,8 +538,8 @@ fun ReaderScreen(
         val active = autoScrolling && !autoScrollPaused && !chromeVisible && !showSmartScrollSheet
         gazeController.setState(active = active, owner = lifecycleOwner, config = settings.smartScroll)
     }
-    DisposableEffect(view, settings.keepScreenOn) {
-        view.keepScreenOn = settings.keepScreenOn
+    DisposableEffect(view, settings.keepScreenOn, sleepDriftReleaseWakeLock) {
+        view.keepScreenOn = settings.keepScreenOn && !sleepDriftReleaseWakeLock
         onDispose { view.keepScreenOn = false }
     }
 
@@ -628,8 +841,13 @@ fun ReaderScreen(
                                 }
                             }
 
-                            smoothedMult = if (smartNow) {
-                                SmartScrollMath.smoothMultiplier(smoothedMult, cachedTargetMult, dtSec, cfgNow.transition)
+                            val effectiveTarget = if (cfgNow.eyeHeightPacingEnabled && cfgNow.gazePauseEnabled) {
+                                (cachedTargetMult * eyePaceMultiplier).coerceIn(0.15f, 4.5f)
+                            } else {
+                                cachedTargetMult
+                            }
+                            smoothedMult = if (smartNow || (cfgNow.eyeHeightPacingEnabled && cfgNow.gazePauseEnabled)) {
+                                SmartScrollMath.smoothMultiplier(smoothedMult, effectiveTarget, dtSec, cfgNow.transition)
                             } else {
                                 1.0f
                             }
@@ -918,6 +1136,11 @@ fun ReaderScreen(
                         .pointerInput(Unit) {
                             awaitEachGesture {
                                 awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                sleepDriftReleaseWakeLock = false
+                                stillnessMonitor.noteMotion()
+                                if (latestSmartConfig.sleepDriftEnabled) {
+                                    sleepDriftEvaluator.onUserActivity(currentScrollPixelOffset())
+                                }
                                 try {
                                     if (autoScrolling && !autoScrollPaused && !chromeVisible &&
                                         !showSmartScrollSheet && latestSmartConfig.holdToPause
@@ -1120,6 +1343,12 @@ fun ReaderScreen(
                 }
                 }
 
+                // Modular Panel Ambilight OLED edge glow (strictly non-interactive)
+                PanelAmbilightOverlay(
+                    targetArgb = ambientArgb,
+                    intensity = settings.panelAmbilight,
+                )
+
                 // Warm/Sepia/Night color filter overlay + Night dimmer scrim (strictly non-interactive)
                 ReaderColorFilterOverlay(settings.colorFilter)
                 if (settings.dimmer > 0.01f) {
@@ -1195,6 +1424,32 @@ fun ReaderScreen(
                             autoScrollHeld = false
                             autoScrollZone = null
                             subPixelOffset = 0f
+                        },
+                    )
+                }
+
+                // Sleep-Drift Protection rewind banner (shown if you dozed off while reading)
+                AnimatedVisibility(
+                    visible = sleepDriftRewindPx != null && !chromeVisible,
+                    enter = fadeIn() + slideInVertically { it },
+                    exit = fadeOut() + slideOutVertically { it },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = 20.dp),
+                ) {
+                    SleepDriftBanner(
+                        onRewind = {
+                            val targetPx = sleepDriftRewindPx ?: 0
+                            sleepDriftRewindPx = null
+                            sleepDriftReleaseWakeLock = false
+                            sleepDriftStore.clear()
+                            if (!isPagedMode) scrollToPixel(targetPx)
+                        },
+                        onDismiss = {
+                            sleepDriftRewindPx = null
+                            sleepDriftReleaseWakeLock = false
+                            sleepDriftStore.clear()
                         },
                     )
                 }
@@ -2243,6 +2498,22 @@ private fun ReaderSettingsSheet(
                     selected = settings.colorFilter,
                     onSelect = { f -> onUpdate { it.copy(colorFilter = f) } },
                 )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Panel Ambilight", style = MaterialTheme.typography.labelMedium, color = AsuraTextMuted)
+                AsuraSegmentedTabs(
+                    options = AmbilightIntensity.entries.map { it to it.label },
+                    selected = settings.panelAmbilight,
+                    onSelect = { a -> onUpdate { it.copy(panelAmbilight = a) } },
+                )
+                if (settings.panelAmbilight != AmbilightIntensity.Off) {
+                    Text(
+                        text = "Subtle edge glow synced to the dominant color of the current panel.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AsuraTextSubtle,
+                    )
+                }
             }
 
             Column {

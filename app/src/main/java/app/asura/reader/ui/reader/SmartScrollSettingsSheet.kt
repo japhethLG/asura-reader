@@ -50,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import app.asura.reader.data.reader.EyePacingStrength
 import app.asura.reader.data.reader.GazeAttentionController
 import app.asura.reader.data.reader.GazeAttentionStatus
 import app.asura.reader.data.reader.GazeEngine
@@ -455,6 +456,58 @@ fun SmartScrollSettingsSheet(
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = AsuraTextSubtle,
+                        )
+                    }
+                    SmartSwitchRow(
+                        title = "Eye-height paced scroll",
+                        subtitle = "Slows when eyes read near the top and speeds up near the bottom (uses MediaPipe)",
+                        checked = config.eyeHeightPacingEnabled,
+                        onCheckedChange = { enable ->
+                            onUpdate { cur ->
+                                cur.copy(
+                                    eyeHeightPacingEnabled = enable,
+                                    gazeEngine = if (enable) GazeEngine.MediaPipe else cur.gazeEngine,
+                                )
+                            }
+                        },
+                    )
+                    if (config.eyeHeightPacingEnabled) {
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Text(
+                                text = "Eye-Pacing Strength",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = AsuraTextMuted,
+                            )
+                            AsuraSegmentedTabs(
+                                options = EyePacingStrength.entries.map { it to it.label },
+                                selected = config.eyePacingStrength,
+                                onSelect = { s -> onUpdate { it.copy(eyePacingStrength = s) } },
+                            )
+                        }
+                    }
+                    SmartSwitchRow(
+                        title = "Micro-rewind on gaze resume",
+                        subtitle = "Gently nudge back ~12% after looking away for 2.5s+ so you keep your place",
+                        checked = config.gazeMicroRewindEnabled,
+                        onCheckedChange = { v -> onUpdate { it.copy(gazeMicroRewindEnabled = v) } },
+                    )
+                    SmartSwitchRow(
+                        title = "Sleep-drift protection",
+                        subtitle = "Stops scrolling, drops a rewind bookmark & lets screen sleep if you doze off",
+                        checked = config.sleepDriftEnabled,
+                        onCheckedChange = { v -> onUpdate { it.copy(sleepDriftEnabled = v) } },
+                    )
+                    if (config.sleepDriftEnabled) {
+                        LabeledValueSlider(
+                            label = "Doze-off timeout",
+                            valueLabel = "${config.sleepDriftSeconds}s",
+                            subtitle = "Eyes closed/away + phone motionless duration before stopping",
+                            value = config.sleepDriftSeconds.toFloat(),
+                            range = 10f..60f,
+                            onChange = { v ->
+                                val snapped = ((v / 5f).roundToInt() * 5).coerceIn(10, 60)
+                                onUpdate { it.copy(sleepDriftSeconds = snapped) }
+                            },
                         )
                     }
                     SmartSwitchRow(
