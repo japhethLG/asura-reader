@@ -10,12 +10,15 @@ import app.asura.reader.data.remote.chapterKey
 import app.asura.reader.data.remote.pageFileName
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 
 /**
- * Downloads one chapter: fetch the chapter page, then pull every image to
- * `files/chapters/<seriesId>/<number>/0000.webp`. Progress is written to the database on
- * every few pages, so the UI only has to observe the library.
+ * Downloads one chapter using 4 concurrent workers into `files/chapters/<seriesId>/<number>/0000.webp`.
+ * Reuses already-cached online reader files whenever present so panels you just read aren't re-fetched.
  */
 class DownloadChapterWorker(
     appContext: Context,
@@ -30,6 +33,7 @@ class DownloadChapterWorker(
         if (seriesId <= 0L || slug.isNullOrBlank() || number.isNaN()) return Result.failure()
 
         val store = Graph.store
+        val repo = Graph.repo
 
         return try {
             store.setChapterState(seriesId, number, ChapterState.DOWNLOADING)
@@ -47,16 +51,39 @@ class DownloadChapterWorker(
             if (directory.exists()) directory.deleteRecursively()
             if (!directory.mkdirs()) throw IOException("Could not create $directory")
 
-            detail.pages.forEachIndexed { index, page ->
-                if (isStopped) {
-                    directory.deleteRecursively()
-                    store.setChapterState(seriesId, number, ChapterState.NONE)
-                    return Result.failure()
+            val total = detail.pages.size
+            val cursor = AtomicInteger(0)
+            val completed = AtomicInteger(0)
+
+            coroutineScope {
+                val workers = minOf(4, total)
+                repeat(workers) {
+                    launch(Dispatchers.IO) {
+                        while (true) {
+                            if (isStopped) throw CancellationException("Download stopped")
+                            val index = cursor.getAndIncrement()
+                            if (index >= total) break
+                            val page = detail.pages[index]
+                            val target = File(directory, pageFileName(index))
+                            val cached = repo.cachedPageFile(seriesId, number, index)
+                            if (cached != null) {
+                                cached.copyTo(target, overwrite = true)
+                            } else {
+                                Graph.api.downloadImage(page.url, target)
+                            }
+                            val done = completed.incrementAndGet()
+                            if (done % 3 == 0 || done == total) {
+                                store.setChapterProgress(seriesId, number, done, total)
+                            }
+                        }
+                    }
                 }
-                Graph.api.downloadImage(page.url, File(directory, pageFileName(index)))
-                if (index % 3 == 0 || index == detail.pages.lastIndex) {
-                    store.setChapterProgress(seriesId, number, index + 1, detail.pages.size)
-                }
+            }
+
+            if (isStopped) {
+                directory.deleteRecursively()
+                store.setChapterState(seriesId, number, ChapterState.NONE)
+                return Result.failure()
             }
 
             store.markDownloaded(
@@ -64,7 +91,7 @@ class DownloadChapterWorker(
                 number = number,
                 localDir = directory.absolutePath,
                 pagesJson = PageCodec.encode(detail.pages),
-                pageCount = detail.pages.size,
+                pageCount = total,
             )
             if (Graph.appPrefs.current.notifyDownloads) {
                 val title = store.series(seriesId)?.title.orEmpty()
@@ -77,6 +104,8 @@ class DownloadChapterWorker(
             }
             Result.success()
         } catch (cancelled: CancellationException) {
+            val directory = File(Graph.app.filesDir, "chapters/$seriesId/${number.chapterKey()}")
+            runCatching { directory.deleteRecursively() }
             store.setChapterState(seriesId, number, ChapterState.NONE)
             throw cancelled
         } catch (error: Exception) {
@@ -86,7 +115,7 @@ class DownloadChapterWorker(
     }
 
     companion object {
-        const val KEY_SERIES_ID = "seriesId"
+        const val KEY_SERIES_ID = "series_id"
         const val KEY_SLUG = "slug"
         const val KEY_NUMBER = "number"
     }

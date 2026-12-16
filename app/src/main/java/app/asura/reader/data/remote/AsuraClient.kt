@@ -48,10 +48,12 @@ class AsuraClient(
     }
 
     private val http = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
+        .dispatcher(tunedDispatcher())
+        .connectionPool(tunedConnectionPool())
+        .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
-        .callTimeout(30, TimeUnit.SECONDS)
+        .callTimeout(45, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .followRedirects(true)
         .build()
@@ -225,6 +227,7 @@ class AsuraClient(
             .url(url)
             .header("User-Agent", BROWSER_USER_AGENT)
             .header("Accept", "image/avif,image/webp,image/*,*/*;q=0.8")
+            .header("Referer", SITE_REFERER)
             .build()
 
         http.newCall(request).execute().use { response ->
@@ -233,7 +236,7 @@ class AsuraClient(
 
             target.parentFile?.mkdirs()
             val partial = File(target.parentFile, target.name + ".part")
-            partial.outputStream().use { out -> body.byteStream().copyTo(out) }
+            partial.outputStream().use { out -> body.byteStream().copyTo(out, bufferSize = 64 * 1024) }
 
             if (partial.length() == 0L) {
                 partial.delete()

@@ -360,9 +360,13 @@ fun PagedReaderContent(
                 }
 
                 else -> {
-                    var bitmap by remember(file.path) { mutableStateOf<android.graphics.Bitmap?>(null) }
-                    LaunchedEffect(file.path) {
-                        bitmap = withContext(Dispatchers.IO) {
+                    val cacheKey = "paged:${file.absolutePath}"
+                    var bitmap by remember(cacheKey) {
+                        mutableStateOf(app.asura.reader.data.reader.TileCache.get(cacheKey))
+                    }
+                    LaunchedEffect(cacheKey) {
+                        if (bitmap != null) return@LaunchedEffect
+                        val decoded = withContext(Dispatchers.Default) {
                             runCatching {
                                 val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                                 BitmapFactory.decodeFile(file.path, opts)
@@ -370,6 +374,10 @@ fun PagedReaderContent(
                                 val sample = if (maxDim > 3200) (maxDim / 2048).coerceAtLeast(2) else 1
                                 BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
                             }.getOrNull()
+                        }
+                        if (decoded != null) {
+                            app.asura.reader.data.reader.TileCache.put(cacheKey, decoded)
+                            bitmap = decoded
                         }
                     }
                     val bmp = bitmap

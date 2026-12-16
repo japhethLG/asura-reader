@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,21 +61,27 @@ import app.asura.reader.util.formatRating
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 
+private val CoverPlaceholder = ColorPainter(AsuraSurfaceHigh)
+
 @Composable
 fun Cover(
     url: String,
     modifier: Modifier = Modifier,
     contentDescription: String? = null,
 ) {
-    AsyncImage(
-        model = ImageRequest.Builder(LocalContext.current)
+    val context = LocalContext.current
+    val request = remember(url) {
+        ImageRequest.Builder(context)
             .data(url)
-            .crossfade(true)
-            .build(),
+            .crossfade(160)
+            .build()
+    }
+    AsyncImage(
+        model = request,
         contentDescription = contentDescription,
         contentScale = ContentScale.Crop,
-        placeholder = ColorPainter(AsuraSurfaceHigh),
-        error = ColorPainter(AsuraSurfaceHigh),
+        placeholder = CoverPlaceholder,
+        error = CoverPlaceholder,
         modifier = modifier,
     )
 }

@@ -6,6 +6,13 @@ import android.database.sqlite.SQLiteOpenHelper
 
 class LibraryDb(context: Context) : SQLiteOpenHelper(context, NAME, null, VERSION) {
 
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        // WAL mode lets background downloads/progress writes run concurrently with UI queries
+        // without blocking the main thread or stalling scroll reads.
+        db.enableWriteAheadLogging()
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
@@ -59,6 +66,8 @@ class LibraryDb(context: Context) : SQLiteOpenHelper(context, NAME, null, VERSIO
             """.trimIndent(),
         )
         db.execSQL("CREATE INDEX idx_chapters_state ON chapters(state)")
+        db.execSQL("CREATE INDEX idx_chapters_series_read ON chapters(series_id, is_read, is_premium)")
+        db.execSQL("CREATE INDEX idx_series_slug ON series(slug)")
         db.execSQL(
             """
             CREATE TABLE progress (
@@ -123,10 +132,14 @@ class LibraryDb(context: Context) : SQLiteOpenHelper(context, NAME, null, VERSIO
             db.execSQL("ALTER TABLE progress ADD COLUMN percent INTEGER NOT NULL DEFAULT 0")
             createV5Tables(db)
         }
+        if (oldVersion < 6) {
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_chapters_series_read ON chapters(series_id, is_read, is_premium)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_series_slug ON series(slug)")
+        }
     }
 
     companion object {
         private const val NAME = "asura-library.db"
-        private const val VERSION = 5
+        private const val VERSION = 6
     }
 }

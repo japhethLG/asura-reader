@@ -124,10 +124,11 @@ class ReaderViewModel(
             error = null
             preloadedNext = false
 
-            val seriesRow = withContext(Dispatchers.IO) { store.series(seriesId) }
+            val (seriesRow, localChapter) = withContext(Dispatchers.IO) {
+                store.series(seriesId) to store.chapter(seriesId, number)
+            }
             seriesTitle = seriesRow?.title ?: ""
             seriesCover = seriesRow?.cover ?: ""
-            val localChapter = withContext(Dispatchers.IO) { store.chapter(seriesId, number) }
             chapterTitle = localChapter?.title
             chapterId = localChapter?.chapterId ?: 0L
             commentCount = null
@@ -200,7 +201,7 @@ class ReaderViewModel(
 
         streamJob = viewModelScope.launch {
             val cursor = AtomicInteger(0)
-            val workers = minOf(3, pendingIndices.size)
+            val workers = minOf(4, pendingIndices.size)
             repeat(workers) {
                 launch(Dispatchers.IO) {
                     while (true) {

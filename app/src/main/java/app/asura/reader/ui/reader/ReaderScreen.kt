@@ -391,7 +391,8 @@ fun ReaderScreen(
         }
     }
 
-    // Persist scroll position + chapter read percentage + preload next chapter past 70%
+    // Persist scroll position + chapter read percentage + preload next chapter past 70%.
+    // Bucketed at 384px while scrolling (3x fewer DB writes) + guaranteed final flush on exit.
     LaunchedEffect(strips, stripStarts, restored, isPagedMode) {
         if (!restored) return@LaunchedEffect
         if (isPagedMode) {
@@ -410,8 +411,9 @@ fun ReaderScreen(
                 val index = listState.firstVisibleItemIndex
                 stripStarts.getOrElse(index) { totalHeightPx } + listState.firstVisibleItemScrollOffset
             }
-                .distinctUntilChanged { a, b -> (a / 128) == (b / 128) }
+                .distinctUntilChanged { a, b -> (a / 384) == (b / 384) }
                 .collect { px ->
+                    if (totalHeightPx <= screenHeightPx) return@collect
                     val pct = ((px.toFloat() / maxScrollPx) * 100f).toInt().coerceIn(0, 100)
                     viewModel.saveProgress((px / 128) * 128, pct)
                     if (pct >= 70) {
@@ -419,6 +421,42 @@ fun ReaderScreen(
                     }
                 }
         }
+    }
+
+    // Flush exact final reading position when leaving the reader
+    DisposableEffect(number, restored) {
+        onDispose {
+            if (restored && totalHeightPx > screenHeightPx) {
+                val idx = listState.firstVisibleItemIndex
+                val px = (stripStarts.getOrElse(idx) { totalHeightPx } + listState.firstVisibleItemScrollOffset)
+                    .coerceIn(0, totalHeightPx)
+                val pct = ((px.toFloat() / maxScrollPx) * 100f).toInt().coerceIn(0, 100)
+                viewModel.saveProgress(px, pct)
+            }
+        }
+    }
+
+    // Proactive lookahead tile pre-decoding: warms the next 3 tiles (and 1 behind) into TileCache
+    // before they enter the viewport so fast webtoon scrolling has zero blank flash frames.
+    LaunchedEffect(strips, contentWidthPx, isPagedMode) {
+        if (isPagedMode || strips.isEmpty()) return@LaunchedEffect
+        snapshotFlow { listState.firstVisibleItemIndex }
+            .distinctUntilChanged()
+            .collect { anchor ->
+                val range = (anchor - 1).coerceAtLeast(0)..(anchor + 4).coerceAtMost(strips.lastIndex)
+                withContext(Dispatchers.Default) {
+                    for (i in range) {
+                        val s = strips[i]
+                        val f = s.file ?: continue
+                        val sample = Tiles.sampleFor(s.pageWidth, contentWidthPx)
+                        val key = "${f.absolutePath}:${s.tile.top}:$sample"
+                        if (TileCache.get(key) == null) {
+                            val decoded = Tiles.decode(f, s.tile, sample)
+                            if (decoded != null) TileCache.put(key, decoded)
+                        }
+                    }
+                }
+            }
     }
 
     // Immediately auto-hide reader overlay (and pause auto-scroll) on any user scroll in the manga panel
@@ -610,7 +648,7 @@ fun ReaderScreen(
                         ) {
                             itemsIndexed(
                                 items = strips,
-                                key = { _, s -> "${s.pageIndex}-${s.tile.top}-${s.file != null}" },
+                                key = { _, s -> "${s.pageIndex}-${s.tile.top}" },
                             ) { _, strip ->
                                 val sample = remember(strip.pageWidth, contentWidthPx) {
                                     Tiles.sampleFor(strip.pageWidth, contentWidthPx)
@@ -1956,7 +1994,7 @@ private fun StripImage(
     val key = "${file.absolutePath}:${strip.tile.top}:$sample"
     val bitmap by produceState(initialValue = TileCache.get(key), key1 = key) {
         if (value == null) {
-            val decoded = withContext(Dispatchers.IO) {
+            val decoded = withContext(Dispatchers.Default) {
                 Tiles.decode(file, strip.tile, sample)
             }
             if (decoded != null) TileCache.put(key, decoded)

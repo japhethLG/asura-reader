@@ -38,9 +38,12 @@ import app.asura.reader.data.remote.UserCommentActivity
 import app.asura.reader.data.remote.chapterKey
 import app.asura.reader.data.remote.pageFileName
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -78,6 +81,28 @@ class LibraryRepository(
 
     /** App-scoped, best-effort cloud write lane so reading never waits on telemetry. */
     private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** Short-lived in-memory cache of parsed chapter metadata so preloaded Next Chapter opens with 0ms HTML wait. */
+    private data class CachedChapterDetail(val detail: app.asura.reader.data.remote.ChapterDetail, val fetchedAt: Long)
+    private val chapterDetailCache = ConcurrentHashMap<String, CachedChapterDetail>()
+    private var lastWidgetChapterKey: String = ""
+    private var lastWidgetPercent: Int = -1
+
+    private fun chapterCacheKey(slug: String, number: Double): String = "$slug:${number.chapterKey()}"
+
+    private fun fetchChapterDetailCached(slug: String, number: Double): app.asura.reader.data.remote.ChapterDetail {
+        val key = chapterCacheKey(slug, number)
+        val now = System.currentTimeMillis()
+        chapterDetailCache[key]?.let { hit ->
+            if (now - hit.fetchedAt <= 10 * 60 * 1000L) return hit.detail
+        }
+        val fresh = api.chapter(slug, number)
+        if (!fresh.locked && fresh.pages.isNotEmpty()) {
+            if (chapterDetailCache.size >= 16) chapterDetailCache.clear()
+            chapterDetailCache[key] = CachedChapterDetail(fresh, now)
+        }
+        return fresh
+    }
 
     val changes = store.changes
 
@@ -314,7 +339,12 @@ class LibraryRepository(
         withContext(Dispatchers.IO) {
             if (appPrefs.current.incognitoMode) return@withContext
             store.saveProgress(seriesId, number, offsetPx, percent)
-            app.asura.reader.widget.AsuraWidgetProvider.requestUpdate(context)
+            val key = "$seriesId:${number.chapterKey()}"
+            if (key != lastWidgetChapterKey || kotlin.math.abs(percent - lastWidgetPercent) >= 5) {
+                lastWidgetChapterKey = key
+                lastWidgetPercent = percent
+                app.asura.reader.widget.AsuraWidgetProvider.requestUpdate(context)
+            }
             if (percent >= 92 && appPrefs.current.autoDeleteAfterRead) {
                 cleanupReadDownloads(seriesId)
             }
@@ -735,7 +765,7 @@ class LibraryRepository(
             }
 
             val slug = row?.slug ?: error("Series $seriesId is not in the library")
-            val detail = api.chapter(slug, number)
+            val detail = fetchChapterDetailCached(slug, number)
             if (detail.locked) error("This chapter is still locked behind early access.")
             if (detail.pages.isEmpty()) error("This chapter has no pages.")
 
@@ -806,24 +836,33 @@ class LibraryRepository(
     }
 
     /**
-     * Silently warms the online cache for the next chapter (first [maxPages] panels) so tapping
-     * "Next Chapter" opens Panel 1 immediately without waiting on the full chapter.
+     * Silently warms the online cache for the next chapter (first [maxPages] panels in parallel,
+     * plus caches its parsed page list in memory) so tapping "Next Chapter" opens Panel 1 on frame 0.
      */
     suspend fun preloadChapter(seriesId: Long, number: Double, maxPages: Int = 5) = withContext(Dispatchers.IO) {
         runCatching {
             val chapter = store.chapter(seriesId, number)
             if (chapter?.downloaded == true || chapter?.isPremium == true) return@runCatching
             val slug = store.series(seriesId)?.slug ?: return@runCatching
-            val detail = api.chapter(slug, number)
+            val detail = fetchChapterDetailCached(slug, number)
             if (detail.locked || detail.pages.isEmpty()) return@runCatching
             val directory = File(context.cacheDir, "online/$seriesId/${number.chapterKey()}")
             directory.mkdirs()
             val limit = if (maxPages > 0) minOf(maxPages, detail.pages.size) else detail.pages.size
-            for (index in 0 until limit) {
-                val page = detail.pages[index]
-                val target = File(directory, pageFileName(index))
-                if (!target.exists() || target.length() == 0L) {
-                    api.downloadImage(page.url, target)
+            val cursor = AtomicInteger(0)
+            coroutineScope {
+                repeat(minOf(3, limit)) {
+                    launch(Dispatchers.IO) {
+                        while (true) {
+                            val index = cursor.getAndIncrement()
+                            if (index >= limit) break
+                            val page = detail.pages[index]
+                            val target = File(directory, pageFileName(index))
+                            if (!target.exists() || target.length() == 0L) {
+                                runCatching { api.downloadImage(page.url, target) }
+                            }
+                        }
+                    }
                 }
             }
             enforceOnlineCacheCap()

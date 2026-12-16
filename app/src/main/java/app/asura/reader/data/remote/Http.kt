@@ -1,6 +1,8 @@
 package app.asura.reader.data.remote
 
 import java.util.concurrent.TimeUnit
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 
 /**
@@ -13,10 +15,24 @@ const val BROWSER_USER_AGENT =
 
 const val SITE_REFERER = "https://asurascans.com/"
 
+/**
+ * Shared high-throughput OkHttp tuning: keeps 12 warm HTTP/2 connections alive to the CDN/site
+ * and raises per-host concurrency from OkHttp's default 5 to 12 so covers + panels never queue.
+ */
+fun tunedDispatcher(): Dispatcher = Dispatcher().apply {
+    maxRequests = 64
+    maxRequestsPerHost = 12
+}
+
+fun tunedConnectionPool(): ConnectionPool = ConnectionPool(12, 5, TimeUnit.MINUTES)
+
 fun imageHttpClient(): OkHttpClient = OkHttpClient.Builder()
-    .connectTimeout(20, TimeUnit.SECONDS)
-    .readTimeout(60, TimeUnit.SECONDS)
-    .callTimeout(60, TimeUnit.SECONDS)
+    .dispatcher(tunedDispatcher())
+    .connectionPool(tunedConnectionPool())
+    .connectTimeout(15, TimeUnit.SECONDS)
+    .readTimeout(45, TimeUnit.SECONDS)
+    .callTimeout(45, TimeUnit.SECONDS)
+    .retryOnConnectionFailure(true)
     .addInterceptor { chain ->
         val request = chain.request().newBuilder()
             .header("User-Agent", BROWSER_USER_AGENT)
