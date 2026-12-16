@@ -5,12 +5,46 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
-val AsuraPurple = Color(0xFF913FE2)
-val AsuraPurpleLight = Color(0xFFB27BF0)
-val AsuraBg = Color(0xFF0E0C13)
-val AsuraSurface = Color(0xFF171420)
-val AsuraSurfaceHigh = Color(0xFF221D2E)
-val AsuraOutline = Color(0xFF3B3448)
+// Exact palette from asurascans.com global.css & Astro components
+val AsuraPurple = Color(0xFF913FE2)       // --asura-primary
+val AsuraPurpleLight = Color(0xFFA855F7)  // --asura-primary-light
+val AsuraPurpleDark = Color(0xFF7C3AED)   // --asura-primary-dark
+val AsuraAccent = Color(0xFFC4B5FD)       // --asura-accent
+val AsuraBg = Color(0xFF13111A)           // --asura-bg
+val AsuraSurface = Color(0xFF1C1924)      // ChapterList / Reader panels
+val AsuraCard = Color(0xFF22202B)         // --asura-container elevated
+val AsuraSurfaceHigh = Color(0xFF2B2738)  // inputs / chips / pressed
+val AsuraOutline = Color(0xFF312F40)      // --asura-container-border
+val AsuraText = Color(0xFFFFFFFF)         // --asura-text
+val AsuraTextMuted = Color(0xFFCCCCCC)    // --asura-text-muted
+val AsuraTextSubtle = Color(0xFF999999)   // --asura-text-subtle
+
+// Content type pills
+val AsuraManhwa = Color(0xFFA12E24)
+val AsuraManhua = Color(0xFF009688)
+val AsuraManga = Color(0xFF1565C0)
+
+// Status & semantic badges
+val AsuraOngoing = Color(0xFF1976D2)
+val AsuraCompleted = Color(0xFF4CAF50)
+val AsuraHiatus = Color(0xFFFF9800)
+val AsuraDropped = Color(0xFFF44336)
+val AsuraGold = Color(0xFFFACC15)
+
+fun typeBadgeColor(type: String): Color = when (type.lowercase()) {
+    "manhwa" -> AsuraManhwa
+    "manhua" -> AsuraManhua
+    "manga", "mangatoon" -> AsuraManga
+    else -> AsuraPurpleDark
+}
+
+fun statusBadgeColor(status: String): Color = when (status.lowercase()) {
+    "ongoing" -> AsuraOngoing
+    "completed" -> AsuraCompleted
+    "hiatus" -> AsuraHiatus
+    "dropped", "axed" -> AsuraDropped
+    else -> AsuraTextSubtle
+}
 
 private val DarkColors = darkColorScheme(
     primary = AsuraPurple,
@@ -20,17 +54,17 @@ private val DarkColors = darkColorScheme(
     secondary = AsuraPurpleLight,
     onSecondary = Color(0xFF1A1024),
     secondaryContainer = Color(0xFF2C2140),
-    onSecondaryContainer = Color(0xFFDCC9F5),
+    onSecondaryContainer = AsuraAccent,
     background = AsuraBg,
-    onBackground = Color(0xFFEDE9F2),
+    onBackground = AsuraText,
     surface = AsuraSurface,
-    onSurface = Color(0xFFEDE9F2),
+    onSurface = AsuraText,
     surfaceVariant = AsuraSurfaceHigh,
-    onSurfaceVariant = Color(0xFFB9B2C6),
+    onSurfaceVariant = AsuraTextMuted,
     outline = AsuraOutline,
-    outlineVariant = Color(0xFF2A2436),
-    error = Color(0xFFFF6B6B),
-    onError = Color(0xFF2A0A0A),
+    outlineVariant = Color(0xFF272434),
+    error = AsuraDropped,
+    onError = Color.White,
 )
 
 @Composable

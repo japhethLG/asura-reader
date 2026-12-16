@@ -1,6 +1,13 @@
 package app.asura.reader.data.remote
 
-/** A series as it appears in browse/search results. */
+/** A genre filter item returned by `/api/genres`. */
+data class GenreRef(
+    val id: Long,
+    val name: String,
+    val slug: String,
+)
+
+/** A series as it appears in browse, search, trending, or popular lists. */
 data class SeriesSummary(
     val id: Long,
     val slug: String,
@@ -10,7 +17,60 @@ data class SeriesSummary(
     val type: String,
     val chapterCount: Int,
     val rating: Double,
+    val genres: List<String> = emptyList(),
+    val description: String = "",
+    val lastChapterAt: String? = null,
+    val latestChapterNumber: Double? = null,
+    val popularityRank: Int = 0,
+    val bookmarkCount: Long = 0L,
 )
+
+/** One chapter row in the homepage Latest Updates section. */
+data class LatestChapterEntry(
+    val id: Long,
+    val number: Double,
+    val title: String?,
+    val publishedAt: String?,
+    val timeAgo: String?,
+    val isPremium: Boolean,
+    val earlyAccessUntil: String?,
+)
+
+/** Series card in the homepage Latest Updates section with its newest chapters. */
+data class LatestSeriesUpdate(
+    val slug: String,
+    val title: String,
+    val cover: String,
+    val type: String,
+    val isPinned: Boolean,
+    val chapters: List<LatestChapterEntry>,
+)
+
+/** Full homepage payload decoded from the SSR Astro islands on `/`. */
+data class HomeFeed(
+    val hero: List<SeriesSummary>,
+    val trending: List<SeriesSummary>,
+    val popularWeekly: List<SeriesSummary>,
+    val editorsPick: SeriesSummary?,
+    val latestUpdates: List<LatestSeriesUpdate>,
+)
+
+/** Filter parameters matching `/browse` (`BrowseFilters`). */
+data class BrowseFilter(
+    val query: String = "",
+    val genres: Set<String> = emptySet(),
+    val status: String = "all",
+    val type: String = "all",
+    val sort: String = "latest",
+    val order: String = "desc",
+    val minChapters: Int? = null,
+) {
+    val activeFilterCount: Int
+        get() = genres.size +
+            (if (status != "all") 1 else 0) +
+            (if (type != "all") 1 else 0) +
+            (if (minChapters != null && minChapters > 0) 1 else 0)
+}
 
 /** One chapter row as listed on a series page. */
 data class ChapterRef(
@@ -20,6 +80,7 @@ data class ChapterRef(
     val publishedAt: String?,
     val pageCount: Int,
     val isPremium: Boolean,
+    val earlyAccessUntil: String? = null,
 )
 
 /** Full series metadata plus its complete chapter list. */
@@ -36,6 +97,9 @@ data class SeriesDetail(
     val genres: List<String>,
     val rating: Double,
     val chapters: List<ChapterRef>,
+    val alternativeTitles: String = "",
+    val popularityRank: Int = 0,
+    val bookmarkCount: Long = 0L,
 )
 
 data class PageRef(
@@ -50,11 +114,14 @@ data class ChapterDetail(
     val pages: List<PageRef>,
     val chapters: List<ChapterRef>,
     val locked: Boolean,
+    val chapterTitle: String? = null,
+    val unlockTime: String? = null,
 )
 
 data class BrowsePage(
     val items: List<SeriesSummary>,
     val hasMore: Boolean,
+    val total: Int = 0,
 )
 
 /**

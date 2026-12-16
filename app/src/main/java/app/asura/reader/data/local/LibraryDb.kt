@@ -24,7 +24,10 @@ class LibraryDb(context: Context) : SQLiteOpenHelper(context, NAME, null, VERSIO
                 chapter_count INTEGER NOT NULL DEFAULT 0,
                 followed INTEGER NOT NULL DEFAULT 0,
                 added_at INTEGER NOT NULL DEFAULT 0,
-                refreshed_at INTEGER NOT NULL DEFAULT 0
+                refreshed_at INTEGER NOT NULL DEFAULT 0,
+                alt_titles TEXT NOT NULL DEFAULT '',
+                popularity_rank INTEGER NOT NULL DEFAULT 0,
+                bookmark_count INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent(),
         )
@@ -43,6 +46,9 @@ class LibraryDb(context: Context) : SQLiteOpenHelper(context, NAME, null, VERSIO
                 local_dir TEXT,
                 pages_json TEXT,
                 downloaded_at INTEGER,
+                early_access_until TEXT,
+                is_read INTEGER NOT NULL DEFAULT 0,
+                read_at INTEGER,
                 PRIMARY KEY (series_id, number)
             )
             """.trimIndent(),
@@ -60,10 +66,19 @@ class LibraryDb(context: Context) : SQLiteOpenHelper(context, NAME, null, VERSIO
         )
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE series ADD COLUMN alt_titles TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE series ADD COLUMN popularity_rank INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE series ADD COLUMN bookmark_count INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE chapters ADD COLUMN early_access_until TEXT")
+            db.execSQL("ALTER TABLE chapters ADD COLUMN is_read INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE chapters ADD COLUMN read_at INTEGER")
+        }
+    }
 
     companion object {
         private const val NAME = "asura-library.db"
-        private const val VERSION = 1
+        private const val VERSION = 2
     }
 }

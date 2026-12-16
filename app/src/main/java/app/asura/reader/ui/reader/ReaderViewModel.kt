@@ -8,14 +8,40 @@ import androidx.lifecycle.viewModelScope
 import app.asura.reader.data.Graph
 import app.asura.reader.data.ReaderPage
 import app.asura.reader.data.local.ChapterRow
+import app.asura.reader.data.local.ReaderSettings
 import app.asura.reader.data.reader.Tiles
 import app.asura.reader.data.remote.chapterKey
 import java.io.File
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** Lightweight bridge so MainActivity can hand volume keys to an active ReaderScreen. */
+object ReaderKeyHandler {
+    private val listener = AtomicReference<((Int) -> Boolean)?>(null)
+
+    fun register(handler: (Int) -> Boolean) {
+        listener.set(handler)
+    }
+
+    fun unregister(handler: (Int) -> Boolean) {
+        listener.compareAndSet(handler, null)
+    }
+
+    fun dispatch(keyCode: Int): Boolean = listener.get()?.invoke(keyCode) == true
+}
+
+/** Pure chapter-neighbor resolver (sort-order independent, JVM-testable). */
+object ChapterNeighbors {
+    fun previous(chapters: List<ChapterRow>, current: Double): ChapterRow? =
+        chapters.filter { it.number < current }.maxByOrNull { it.number }
+
+    fun next(chapters: List<ChapterRow>, current: Double): ChapterRow? =
+        chapters.filter { it.number > current }.minByOrNull { it.number }
+}
 
 /** A page backed by a local file, with the pixel size the tiler needs. */
 data class ReaderPageFile(
@@ -31,6 +57,9 @@ class ReaderViewModel(
 
     private val repo = Graph.repo
     private val store = Graph.store
+    private val prefs = Graph.readerPrefs
+
+    val settings: StateFlow<ReaderSettings> = prefs.settings
 
     var pages by mutableStateOf<List<ReaderPageFile>>(emptyList())
         private set
@@ -38,12 +67,15 @@ class ReaderViewModel(
         private set
     var seriesTitle by mutableStateOf("")
         private set
+    var chapterTitle by mutableStateOf<String?>(null)
+        private set
     var offline by mutableStateOf(false)
         private set
     var loading by mutableStateOf(true)
         private set
     var error by mutableStateOf<String?>(null)
         private set
+
     /** Where the reader should start, in display pixels from the top of the chapter. */
     var initialOffset by mutableStateOf(0)
         private set
@@ -52,13 +84,15 @@ class ReaderViewModel(
     private val preparingState = MutableStateFlow<Pair<Int, Int>?>(null)
     val preparing: StateFlow<Pair<Int, Int>?> = preparingState
 
+    private var preloadedNext = false
+
     val chapterLabel: String get() = number.chapterKey()
 
-    /** Neighbour in reading order: chapters are read from low numbers to high. */
+    /** Neighbor in reading order: chapters are read from low numbers to high. */
     val previous: ChapterRow?
-        get() = chapters.firstOrNull { it.number < number }
+        get() = ChapterNeighbors.previous(chapters, number)
     val next: ChapterRow?
-        get() = chapters.firstOrNull { it.number > number }
+        get() = ChapterNeighbors.next(chapters, number)
 
     init {
         load()
@@ -68,8 +102,11 @@ class ReaderViewModel(
         viewModelScope.launch {
             loading = true
             error = null
-            // Read the title first: the preparing screen shows it while pages arrive.
+            preloadedNext = false
+
             seriesTitle = withContext(Dispatchers.IO) { store.series(seriesId)?.title ?: "" }
+            chapterTitle = withContext(Dispatchers.IO) { store.chapter(seriesId, number)?.title }
+
             runCatching { repo.reader(seriesId, number) }
                 .onSuccess { content ->
                     pages = localize(content.pages)
@@ -82,6 +119,9 @@ class ReaderViewModel(
                     } else {
                         0
                     }
+
+                    // Mark this chapter as read as soon as it opens successfully.
+                    repo.markChapterRead(seriesId, number, read = true)
                     loading = false
                 }
                 .onFailure {
@@ -130,5 +170,20 @@ class ReaderViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             store.saveProgress(seriesId, number, offsetPx)
         }
+    }
+
+    /** Best-effort background warm-up of the next chapter when reader passes ~65%. */
+    fun maybePreloadNext() {
+        if (preloadedNext) return
+        val upcoming = next ?: return
+        if (upcoming.isPremium || upcoming.downloaded) return
+        preloadedNext = true
+        viewModelScope.launch {
+            repo.preloadChapter(seriesId, upcoming.number)
+        }
+    }
+
+    fun updateSettings(transform: (ReaderSettings) -> ReaderSettings) {
+        prefs.update(transform)
     }
 }

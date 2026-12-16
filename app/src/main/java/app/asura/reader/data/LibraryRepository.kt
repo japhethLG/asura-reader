@@ -8,7 +8,10 @@ import app.asura.reader.data.local.LibraryItem
 import app.asura.reader.data.local.LibraryStore
 import app.asura.reader.data.local.SeriesRow
 import app.asura.reader.data.remote.AsuraClient
+import app.asura.reader.data.remote.BrowseFilter
 import app.asura.reader.data.remote.BrowsePage
+import app.asura.reader.data.remote.GenreRef
+import app.asura.reader.data.remote.HomeFeed
 import app.asura.reader.data.remote.PageCodec
 import app.asura.reader.data.remote.SeriesDetail
 import app.asura.reader.data.remote.SeriesSummary
@@ -48,6 +51,12 @@ class LibraryRepository(
     fun library(): Flow<List<LibraryItem>> =
         changes.map { store.libraryItems() }.flowOn(Dispatchers.IO)
 
+    fun recentReading(): Flow<List<LibraryItem>> =
+        changes.map { store.recentReading() }.flowOn(Dispatchers.IO)
+
+    fun readChaptersBySlug(): Flow<Map<String, Set<Double>>> =
+        changes.map { store.readChapterKeysBySlug() }.flowOn(Dispatchers.IO)
+
     fun series(id: Long): Flow<SeriesRow?> =
         changes.map { store.series(id) }.flowOn(Dispatchers.IO)
 
@@ -61,6 +70,16 @@ class LibraryRepository(
         changes.map { store.downloadedSeries() }.flowOn(Dispatchers.IO)
 
     // Network -------------------------------------------------------------------------
+
+    suspend fun home(): HomeFeed = withContext(Dispatchers.IO) { api.home() }
+
+    suspend fun trending(period: String, limit: Int = 10): List<SeriesSummary> =
+        withContext(Dispatchers.IO) { api.trending(period, limit) }
+
+    suspend fun genres(): List<GenreRef> = withContext(Dispatchers.IO) { api.genres() }
+
+    suspend fun browse(offset: Int, limit: Int, filter: BrowseFilter): BrowsePage =
+        withContext(Dispatchers.IO) { api.browse(offset, limit, filter) }
 
     suspend fun browse(offset: Int, limit: Int, sort: String? = null): BrowsePage =
         withContext(Dispatchers.IO) { api.browse(offset, limit, sort) }
@@ -79,15 +98,42 @@ class LibraryRepository(
             detail
         }
 
+    /** Returns the local series id if already cached, otherwise fetches and stores it. */
+    suspend fun ensureSeriesId(slug: String): Long = withContext(Dispatchers.IO) {
+        store.seriesBySlug(slug)?.id ?: fetchAndStore(slug).id
+    }
+
     suspend fun refresh(id: Long) = withContext(Dispatchers.IO) {
         val row = store.series(id) ?: return@withContext
         val detail = api.series(row.slug)
         store.upsertSeries(detail, followed = row.followed)
     }
 
+    /** Refreshes every followed series sequentially, returning how many succeeded. */
+    suspend fun refreshFollowed(): Pair<Int, Int> = withContext(Dispatchers.IO) {
+        val followed = store.followed()
+        var ok = 0
+        for (row in followed) {
+            if (runCatching {
+                    val detail = api.series(row.slug)
+                    store.upsertSeries(detail, followed = true)
+                }.isSuccess
+            ) {
+                ok++
+            }
+        }
+        ok to followed.size
+    }
+
     suspend fun follow(id: Long) = withContext(Dispatchers.IO) { store.setFollowed(id, true) }
 
     suspend fun unfollow(id: Long) = withContext(Dispatchers.IO) { store.setFollowed(id, false) }
+
+    suspend fun markChapterRead(seriesId: Long, number: Double, read: Boolean = true) =
+        withContext(Dispatchers.IO) { store.markChapterRead(seriesId, number, read) }
+
+    suspend fun markChaptersReadUpTo(seriesId: Long, number: Double) =
+        withContext(Dispatchers.IO) { store.markChaptersReadUpTo(seriesId, number) }
 
     // Reader --------------------------------------------------------------------------
 
@@ -162,7 +208,46 @@ class LibraryRepository(
         }
     }
 
-    // Downloads -----------------------------------------------------------------------
+    /**
+     * Silently warms the online cache for the next chapter so tapping "Next Chapter" opens
+     * almost immediately. Swallows failures because preloading is strictly best-effort.
+     */
+    suspend fun preloadChapter(seriesId: Long, number: Double) = withContext(Dispatchers.IO) {
+        runCatching {
+            val chapter = store.chapter(seriesId, number)
+            if (chapter?.downloaded == true || chapter?.isPremium == true) return@runCatching
+            val slug = store.series(seriesId)?.slug ?: return@runCatching
+            val detail = api.chapter(slug, number)
+            if (detail.locked || detail.pages.isEmpty()) return@runCatching
+            val directory = File(context.cacheDir, "online/$seriesId/${number.chapterKey()}")
+            directory.mkdirs()
+            detail.pages.forEachIndexed { index, page ->
+                val target = File(directory, pageFileName(index))
+                if (!target.exists() || target.length() == 0L) {
+                    api.downloadImage(page.url, target)
+                }
+            }
+        }
+    }
+
+    // Downloads & Storage -------------------------------------------------------------
+
+    fun seriesStorageBytes(seriesId: Long): Long = directoryBytes(downloadsDir(seriesId))
+
+    fun onlineCacheBytes(): Long = directoryBytes(File(context.cacheDir, "online"))
+
+    suspend fun clearOnlineCache() = withContext(Dispatchers.IO) {
+        runCatching { File(context.cacheDir, "online").deleteRecursively() }
+    }
+
+    private fun directoryBytes(dir: File): Long {
+        if (!dir.exists()) return 0L
+        var total = 0L
+        dir.walkTopDown().forEach { file ->
+            if (file.isFile) total += file.length()
+        }
+        return total
+    }
 
     suspend fun deleteDownload(seriesId: Long, number: Double) = withContext(Dispatchers.IO) {
         val chapter = store.chapter(seriesId, number)

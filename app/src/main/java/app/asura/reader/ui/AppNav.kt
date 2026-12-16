@@ -11,20 +11,26 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
@@ -43,18 +49,24 @@ import app.asura.reader.data.Graph
 import app.asura.reader.data.remote.chapterKey
 import app.asura.reader.data.update.ReleaseInfo
 import app.asura.reader.data.update.Updates
+import app.asura.reader.ui.browse.BrowsePreset
 import app.asura.reader.ui.browse.BrowseScreen
 import app.asura.reader.ui.common.UpdateBanner
 import app.asura.reader.ui.common.UpdatesDialog
 import app.asura.reader.ui.downloads.DownloadsScreen
+import app.asura.reader.ui.home.HomeScreen
 import app.asura.reader.ui.library.LibraryScreen
 import app.asura.reader.ui.reader.ReaderScreen
 import app.asura.reader.ui.series.SeriesScreen
+import app.asura.reader.ui.theme.AsuraPurple
+import app.asura.reader.ui.theme.AsuraSurface
+import app.asura.reader.ui.theme.AsuraTextSubtle
 import kotlinx.coroutines.launch
 
 private object Routes {
-    const val LIBRARY = "library"
+    const val HOME = "home"
     const val BROWSE = "browse"
+    const val LIBRARY = "library"
     const val DOWNLOADS = "downloads"
     const val SERIES = "series/{seriesId}?slug={slug}"
     const val READER = "reader/{seriesId}/{number}"
@@ -69,8 +81,9 @@ private object Routes {
 private data class Tab(val route: String, val label: String, val icon: ImageVector)
 
 private val tabs = listOf(
-    Tab(Routes.LIBRARY, "Library", Icons.AutoMirrored.Filled.MenuBook),
+    Tab(Routes.HOME, "Home", Icons.Default.Home),
     Tab(Routes.BROWSE, "Browse", Icons.Default.Explore),
+    Tab(Routes.LIBRARY, "Library", Icons.AutoMirrored.Filled.MenuBook),
     Tab(Routes.DOWNLOADS, "Downloads", Icons.Default.Download),
 )
 
@@ -85,9 +98,13 @@ fun AppNav() {
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
 
+    val activeDownloads by remember { Graph.repo.activeDownloads() }
+        .collectAsState(initial = emptyList())
+
     var updateOffer by remember { mutableStateOf<ReleaseInfo?>(null) }
     var downloadProgress by remember { mutableStateOf<Float?>(null) }
     var showUpdatesDialog by remember { mutableStateOf(false) }
+    var pendingBrowsePreset by remember { mutableStateOf<BrowsePreset?>(null) }
 
     // Check GitHub on every app open (debounced to once a minute inside Updates.check).
     // Debug builds skip automatic checks because a release APK installs beside them.
@@ -114,6 +131,11 @@ fun AppNav() {
         }
     }
 
+    fun openBrowseWith(preset: BrowsePreset? = null) {
+        if (preset != null) pendingBrowsePreset = preset
+        nav.switchTab(Routes.BROWSE)
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -131,12 +153,34 @@ fun AppNav() {
                             },
                         )
                     }
-                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                    NavigationBar(containerColor = AsuraSurface) {
                         tabs.forEach { tab ->
+                            val selected = currentRoute == tab.route
                             NavigationBarItem(
-                                selected = currentRoute == tab.route,
+                                selected = selected,
                                 onClick = { nav.switchTab(tab.route) },
-                                icon = { Icon(tab.icon, contentDescription = null) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = Color.White,
+                                    selectedTextColor = Color.White,
+                                    indicatorColor = AsuraPurple,
+                                    unselectedIconColor = AsuraTextSubtle,
+                                    unselectedTextColor = AsuraTextSubtle,
+                                ),
+                                icon = {
+                                    if (tab.route == Routes.DOWNLOADS && activeDownloads.isNotEmpty()) {
+                                        BadgedBox(
+                                            badge = {
+                                                Badge(containerColor = AsuraPurple, contentColor = Color.White) {
+                                                    Text(activeDownloads.size.coerceAtMost(99).toString())
+                                                }
+                                            },
+                                        ) {
+                                            Icon(tab.icon, contentDescription = null)
+                                        }
+                                    } else {
+                                        Icon(tab.icon, contentDescription = null)
+                                    }
+                                },
                                 label = { Text(tab.label) },
                             )
                         }
@@ -147,20 +191,38 @@ fun AppNav() {
     ) { padding ->
         NavHost(
             navController = nav,
-            startDestination = Routes.LIBRARY,
+            startDestination = Routes.HOME,
             modifier = Modifier.padding(padding),
         ) {
-            composable(Routes.LIBRARY) {
-                LibraryScreen(
-                    onOpenSeries = { id -> nav.navigate(Routes.series(id)) },
-                    onBrowse = { nav.switchTab(Routes.BROWSE) },
+            composable(Routes.HOME) {
+                HomeScreen(
+                    onOpenSeries = { slug -> nav.navigate(Routes.series(0L, slug)) },
+                    onOpenChapter = { seriesId, number ->
+                        nav.navigate(Routes.reader(seriesId, number))
+                    },
+                    onSearch = { openBrowseWith(BrowsePreset(focusSearch = true)) },
+                    onBrowsePopular = { openBrowseWith(BrowsePreset(sort = "popular")) },
                     onCheckUpdates = { showUpdatesDialog = true },
                     hasUpdate = updateOffer != null,
                 )
             }
 
             composable(Routes.BROWSE) {
-                BrowseScreen(onOpen = { slug -> nav.navigate(Routes.series(0L, slug)) })
+                BrowseScreen(
+                    preset = pendingBrowsePreset,
+                    onConsumePreset = { pendingBrowsePreset = null },
+                    onOpen = { slug -> nav.navigate(Routes.series(0L, slug)) },
+                )
+            }
+
+            composable(Routes.LIBRARY) {
+                LibraryScreen(
+                    onOpenSeries = { id -> nav.navigate(Routes.series(id)) },
+                    onResumeChapter = { id, number -> nav.navigate(Routes.reader(id, number)) },
+                    onBrowse = { nav.switchTab(Routes.BROWSE) },
+                    onCheckUpdates = { showUpdatesDialog = true },
+                    hasUpdate = updateOffer != null,
+                )
             }
 
             composable(Routes.DOWNLOADS) {
@@ -188,6 +250,9 @@ fun AppNav() {
                     onBack = { nav.popBackStack() },
                     onRead = { seriesId, number ->
                         nav.navigate(Routes.reader(seriesId, number))
+                    },
+                    onGenreClick = { genreName ->
+                        openBrowseWith(BrowsePreset(genreName = genreName))
                     },
                 )
             }

@@ -39,14 +39,66 @@ class AsuraClient(
         .followRedirects(true)
         .build()
 
+    // Home & Discovery ----------------------------------------------------------------
+
+    fun home(): HomeFeed = parseHomeHtml(get("$base/"))
+
+    fun trending(period: String, limit: Int = 10): List<SeriesSummary> {
+        val safePeriod = when (period) {
+            "week", "month", "all" -> period
+            else -> "week"
+        }
+        val root = json.parseToJsonElement(get("$base/api/trending/$safePeriod?limit=$limit")).jsonObject
+        return root.array("data").orEmpty().mapNotNull { it.asObject()?.toSummary() }
+    }
+
+    fun genres(): List<GenreRef> {
+        val root = json.parseToJsonElement(get("$base/api/genres")).jsonObject
+        return root.array("data").orEmpty().mapNotNull { element ->
+            val obj = element.asObject() ?: return@mapNotNull null
+            val name = obj.string("name")
+            val slug = obj.string("slug")
+            if (name.isBlank() || slug.isBlank()) {
+                null
+            } else {
+                GenreRef(
+                    id = obj.number("id").toLong(),
+                    name = name,
+                    slug = slug,
+                )
+            }
+        }.sortedBy { it.name }
+    }
+
     // Catalog -------------------------------------------------------------------------
 
-    fun browse(offset: Int, limit: Int, sort: String? = null): BrowsePage {
+    fun browse(offset: Int, limit: Int, filter: BrowseFilter = BrowseFilter()): BrowsePage {
         val url = buildString {
             append(base)
             append("/api/series?limit=").append(limit)
             append("&offset=").append(offset)
-            if (!sort.isNullOrBlank()) append("&sort=").append(sort)
+            if (filter.query.isNotBlank()) {
+                append("&search=").append(URLEncoder.encode(filter.query.trim(), "UTF-8"))
+            }
+            if (filter.genres.isNotEmpty()) {
+                append("&genres=").append(URLEncoder.encode(filter.genres.joinToString(","), "UTF-8"))
+            }
+            if (filter.status != "all") {
+                append("&status=").append(URLEncoder.encode(filter.status, "UTF-8"))
+            }
+            if (filter.type != "all") {
+                append("&type=").append(URLEncoder.encode(filter.type, "UTF-8"))
+            }
+            if (filter.sort.isNotBlank()) {
+                append("&sort=").append(URLEncoder.encode(filter.sort, "UTF-8"))
+            }
+            if (filter.order.isNotBlank()) {
+                append("&order=").append(URLEncoder.encode(filter.order, "UTF-8"))
+            }
+            val minChapters = filter.minChapters
+            if (minChapters != null && minChapters > 0) {
+                append("&min_chapters=").append(minChapters)
+            }
         }
         val root = json.parseToJsonElement(get(url)).jsonObject
         val items = root.array("data").orEmpty().mapNotNull { it.asObject()?.toSummary() }
@@ -56,8 +108,12 @@ class AsuraClient(
         } else {
             items.size >= limit
         }
-        return BrowsePage(items = items, hasMore = hasMore)
+        val total = meta?.number("total")?.toInt() ?: items.size
+        return BrowsePage(items = items, hasMore = hasMore, total = total)
     }
+
+    fun browse(offset: Int, limit: Int, sort: String? = null): BrowsePage =
+        browse(offset, limit, BrowseFilter(sort = sort ?: "latest"))
 
     fun search(query: String): List<SeriesSummary> {
         val encoded = URLEncoder.encode(query, "UTF-8")
@@ -95,6 +151,9 @@ class AsuraClient(
             genres = genres,
             rating = meta.number("rating"),
             chapters = chapters.sortedByDescending { it.number },
+            alternativeTitles = meta.string("alternativeTitles"),
+            popularityRank = meta.number("popularityRank").toInt(),
+            bookmarkCount = meta.number("bookmarkCount").toLong(),
         )
     }
 
@@ -126,6 +185,8 @@ class AsuraClient(
             pages = pages,
             chapters = chapters.sortedByDescending { it.number },
             locked = props.bool("isLocked"),
+            chapterTitle = props.string("chapterTitle").takeIf { it.isNotBlank() },
+            unlockTime = props.string("unlockTime").takeIf { it.isNotBlank() },
         )
     }
 
@@ -175,26 +236,120 @@ class AsuraClient(
 
     private fun JsonElement.asObject(): JsonObject? = this as? JsonObject
 
-    private fun JsonObject.toSummary(): SeriesSummary {
-        val publicUrl = string("public_url").ifBlank { "/comics/${string("slug")}" }
-        return SeriesSummary(
-            id = number("id").toLong(),
-            slug = publicUrl.substringAfterLast('/'),
-            title = string("title"),
-            cover = string("cover"),
-            status = string("status"),
-            type = string("type"),
-            chapterCount = number("chapter_count").toInt(),
-            rating = number("rating"),
+    private fun JsonObject.toSummary(): SeriesSummary = parseSummary(this)
+
+    private fun JsonObject.toChapterRef(): ChapterRef = parseChapterRef(this)
+
+    companion object {
+
+        /**
+         * Decodes the homepage SSR Astro islands into a structured [HomeFeed].
+         * Pure function so JVM tests can exercise it directly against HTML fixtures.
+         */
+        fun parseHomeHtml(html: String): HomeFeed {
+            val heroProps = Astro.props(html, "HeroCarouselEmbla")
+            val hero = heroProps?.array("items").orEmpty()
+                .mapNotNull { (it as? JsonObject)?.let(::parseSummary) }
+
+            val trendingProps = Astro.allProps(html, "TrendingSection")
+                .firstOrNull { !it.bool("novelBeta") && !it.string("title").contains("Novel", ignoreCase = true) }
+                ?: Astro.props(html, "TrendingSection")
+            val trending = trendingProps?.array("items").orEmpty()
+                .mapNotNull { (it as? JsonObject)?.let(::parseSummary) }
+
+            val popularProps = Astro.props(html, "PopularSidebar")
+            val popularWeekly = popularProps?.array("items").orEmpty()
+                .mapNotNull { (it as? JsonObject)?.let(::parseSummary) }
+            val editorsPick = popularProps?.obj("editorsPick")?.let(::parseSummary)
+
+            val latestProps = Astro.props(html, "LatestUpdates")
+            val latestUpdates = parseLatestUpdates(latestProps)
+
+            return HomeFeed(
+                hero = hero,
+                trending = trending,
+                popularWeekly = popularWeekly,
+                editorsPick = editorsPick,
+                latestUpdates = latestUpdates,
+            )
+        }
+
+        private fun parseLatestUpdates(props: JsonObject?): List<LatestSeriesUpdate> {
+            val rawChapters = props?.array("chapters").orEmpty()
+            val grouped = LinkedHashMap<String, MutableList<JsonObject>>()
+            for (element in rawChapters) {
+                val obj = element as? JsonObject ?: continue
+                val publicUrl = obj.string("comic_public_url")
+                val fallbackSlug = obj.string("comic_slug")
+                val slug = publicUrl.substringAfterLast('/').ifBlank { fallbackSlug }
+                if (slug.isBlank()) continue
+                grouped.getOrPut(slug) { mutableListOf() }.add(obj)
+            }
+
+            return grouped.mapNotNull { (slug, entries) ->
+                val first = entries.firstOrNull() ?: return@mapNotNull null
+                val chapters = entries.take(3).map { ch ->
+                    LatestChapterEntry(
+                        id = ch.number("id").toLong(),
+                        number = ch.number("number"),
+                        title = ch.string("title").takeIf { it.isNotBlank() },
+                        publishedAt = ch.string("published_at").takeIf { it.isNotBlank() },
+                        timeAgo = ch.string("time_ago").takeIf { it.isNotBlank() },
+                        isPremium = ch.bool("is_premium"),
+                        earlyAccessUntil = ch.string("early_access_until").takeIf { it.isNotBlank() },
+                    )
+                }
+                LatestSeriesUpdate(
+                    slug = slug,
+                    title = first.string("comic_name").ifBlank { slug },
+                    cover = first.string("comic_cover"),
+                    type = first.string("type").ifBlank { "manhwa" },
+                    isPinned = first.bool("is_pinned"),
+                    chapters = chapters,
+                )
+            }
+        }
+
+        fun parseSummary(obj: JsonObject): SeriesSummary {
+            val rawSlug = obj.string("slug")
+            val publicUrl = obj.string("public_url").ifBlank { "/comics/$rawSlug" }
+            val resolvedSlug = publicUrl.substringAfterLast('/').ifBlank { rawSlug }
+            val cover = obj.string("cover").ifBlank { obj.string("cover_url") }
+            val genres = obj.array("genres").orEmpty().mapNotNull { el ->
+                when (el) {
+                    is JsonObject -> el.string("name").takeIf { it.isNotBlank() }
+                    else -> null
+                }
+            }
+            val latestNumber = obj["latest_chapter_number"]?.let {
+                obj.number("latest_chapter_number").takeIf { n -> n > 0.0 }
+            }
+            return SeriesSummary(
+                id = obj.number("id").toLong(),
+                slug = resolvedSlug,
+                title = obj.string("title"),
+                cover = cover,
+                status = obj.string("status"),
+                type = obj.string("type"),
+                chapterCount = obj.number("chapter_count").toInt(),
+                rating = obj.number("rating"),
+                genres = genres,
+                description = obj.string("description"),
+                lastChapterAt = obj.string("last_chapter_at").takeIf { it.isNotBlank() },
+                latestChapterNumber = latestNumber,
+                popularityRank = obj.number("popularity_rank").toInt(),
+                bookmarkCount = obj.number("bookmark_count").toLong(),
+            )
+        }
+
+        fun parseChapterRef(obj: JsonObject): ChapterRef = ChapterRef(
+            id = obj.number("id").toLong(),
+            number = obj.number("number"),
+            title = obj.string("title").takeIf { it.isNotBlank() },
+            publishedAt = obj.string("published_at").takeIf { it.isNotBlank() },
+            pageCount = obj.number("page_count").toInt(),
+            isPremium = obj.bool("is_premium"),
+            earlyAccessUntil = obj.string("early_access_until").takeIf { it.isNotBlank() },
         )
     }
-
-    private fun JsonObject.toChapterRef(): ChapterRef = ChapterRef(
-        id = number("id").toLong(),
-        number = number("number"),
-        title = string("title").takeIf { it.isNotBlank() },
-        publishedAt = string("published_at").takeIf { it.isNotBlank() },
-        pageCount = number("page_count").toInt(),
-        isPremium = bool("is_premium"),
-    )
 }

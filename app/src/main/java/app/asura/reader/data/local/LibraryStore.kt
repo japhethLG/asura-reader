@@ -31,6 +31,9 @@ data class SeriesRow(
     val followed: Boolean,
     val addedAt: Long,
     val refreshedAt: Long,
+    val altTitles: String = "",
+    val popularityRank: Int = 0,
+    val bookmarkCount: Long = 0L,
 )
 
 data class ChapterRow(
@@ -46,6 +49,9 @@ data class ChapterRow(
     val localDir: String?,
     val pagesJson: String?,
     val downloadedAt: Long?,
+    val earlyAccessUntil: String? = null,
+    val isRead: Boolean = false,
+    val readAt: Long? = null,
 ) {
     val downloaded: Boolean get() = state == ChapterState.DOWNLOADED
 }
@@ -55,6 +61,8 @@ data class LibraryItem(
     val downloadedChapters: Int,
     val readChapter: Double?,
     val readPage: Int,
+    val unreadChapters: Int = 0,
+    val lastReadAt: Long = 0L,
 )
 
 data class ActiveDownload(
@@ -100,6 +108,12 @@ class LibraryStore(context: Context) {
         }
     }
 
+    fun seriesBySlug(slug: String): SeriesRow? {
+        read.query("series", null, "slug = ?", arrayOf(slug), null, null, null).use { cursor ->
+            return if (cursor.moveToFirst()) cursor.toSeries() else null
+        }
+    }
+
     fun followed(): List<SeriesRow> {
         read.query("series", null, "followed = 1", null, null, null, "title COLLATE NOCASE")
             .use { cursor ->
@@ -133,6 +147,9 @@ class LibraryStore(context: Context) {
             put("followed", if (followed || existing?.followed == true) 1 else 0)
             put("added_at", existing?.addedAt ?: now)
             put("refreshed_at", now)
+            put("alt_titles", detail.alternativeTitles)
+            put("popularity_rank", detail.popularityRank)
+            put("bookmark_count", detail.bookmarkCount)
         }
 
         write.beginTransaction()
@@ -154,6 +171,9 @@ class LibraryStore(context: Context) {
                     put("local_dir", previous?.localDir)
                     put("pages_json", previous?.pagesJson)
                     put("downloaded_at", previous?.downloadedAt)
+                    put("early_access_until", chapter.earlyAccessUntil)
+                    put("is_read", if (previous?.isRead == true) 1 else 0)
+                    put("read_at", previous?.readAt)
                 }
                 write.insertWithOnConflict(
                     "chapters",
@@ -290,6 +310,52 @@ class LibraryStore(context: Context) {
         bump()
     }
 
+    fun markChapterRead(seriesId: Long, number: Double, read: Boolean = true) {
+        val values = ContentValues().apply {
+            put("is_read", if (read) 1 else 0)
+            if (read) put("read_at", System.currentTimeMillis()) else putNull("read_at")
+        }
+        write.update(
+            "chapters",
+            values,
+            "series_id = ? AND number = ?",
+            arrayOf(seriesId.toString(), number.toString()),
+        )
+        bump()
+    }
+
+    fun markChaptersReadUpTo(seriesId: Long, maxNumber: Double) {
+        val values = ContentValues().apply {
+            put("is_read", 1)
+            put("read_at", System.currentTimeMillis())
+        }
+        write.update(
+            "chapters",
+            values,
+            "series_id = ? AND number <= ? AND is_premium = 0",
+            arrayOf(seriesId.toString(), maxNumber.toString()),
+        )
+        bump()
+    }
+
+    fun readChapterKeysBySlug(): Map<String, Set<Double>> {
+        val sql = """
+            SELECT s.slug, c.number
+            FROM chapters c
+            JOIN series s ON s.id = c.series_id
+            WHERE c.is_read = 1
+        """.trimIndent()
+        read.rawQuery(sql, null).use { cursor ->
+            val out = HashMap<String, MutableSet<Double>>()
+            while (cursor.moveToNext()) {
+                val slug = cursor.getString(0)
+                val num = cursor.getDouble(1)
+                out.getOrPut(slug) { HashSet() }.add(num)
+            }
+            return out
+        }
+    }
+
     // Reading progress ----------------------------------------------------------------
 
     /**
@@ -299,6 +365,7 @@ class LibraryStore(context: Context) {
      * compatibility, but holds the offset.
      */
     fun saveProgress(seriesId: Long, chapter: Double, offsetPx: Int) {
+        val previous = progress(seriesId)
         val values = ContentValues().apply {
             put("series_id", seriesId)
             put("chapter", chapter)
@@ -306,6 +373,9 @@ class LibraryStore(context: Context) {
             put("updated_at", System.currentTimeMillis())
         }
         write.insertWithOnConflict("progress", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        if (previous == null || previous.first != chapter) {
+            bump()
+        }
     }
 
     /** The last chapter read and the offset within it, in display pixels. */
@@ -325,8 +395,10 @@ class LibraryStore(context: Context) {
         val sql = """
             SELECT s.*,
                    (SELECT COUNT(*) FROM chapters c WHERE c.series_id = s.id AND c.state = 3) AS downloaded_chapters,
+                   (SELECT COUNT(*) FROM chapters c WHERE c.series_id = s.id AND c.is_read = 0 AND c.is_premium = 0) AS unread_chapters,
                    (SELECT p.chapter FROM progress p WHERE p.series_id = s.id) AS read_chapter,
-                   (SELECT p.page FROM progress p WHERE p.series_id = s.id) AS read_page
+                   (SELECT p.page FROM progress p WHERE p.series_id = s.id) AS read_page,
+                   COALESCE((SELECT p.updated_at FROM progress p WHERE p.series_id = s.id), 0) AS last_read_at
             FROM series s
             WHERE s.followed = 1
             ORDER BY s.title COLLATE NOCASE
@@ -343,6 +415,38 @@ class LibraryStore(context: Context) {
                     ),
                     readChapter = readChapter,
                     readPage = cursor.getInt(cursor.getColumnIndexOrThrow("read_page")),
+                    unreadChapters = cursor.getInt(cursor.getColumnIndexOrThrow("unread_chapters")),
+                    lastReadAt = cursor.getLong(cursor.getColumnIndexOrThrow("last_read_at")),
+                )
+            }
+            return rows
+        }
+    }
+
+    fun recentReading(limit: Int = 12): List<LibraryItem> {
+        val sql = """
+            SELECT s.*,
+                   (SELECT COUNT(*) FROM chapters c WHERE c.series_id = s.id AND c.state = 3) AS downloaded_chapters,
+                   (SELECT COUNT(*) FROM chapters c WHERE c.series_id = s.id AND c.is_read = 0 AND c.is_premium = 0) AS unread_chapters,
+                   p.chapter AS read_chapter,
+                   p.page AS read_page,
+                   p.updated_at AS last_read_at
+            FROM progress p
+            JOIN series s ON s.id = p.series_id
+            ORDER BY p.updated_at DESC
+            LIMIT ?
+        """.trimIndent()
+
+        read.rawQuery(sql, arrayOf(limit.toString())).use { cursor ->
+            val rows = ArrayList<LibraryItem>(cursor.count)
+            while (cursor.moveToNext()) {
+                rows += LibraryItem(
+                    series = cursor.toSeries(),
+                    downloadedChapters = cursor.getInt(cursor.getColumnIndexOrThrow("downloaded_chapters")),
+                    readChapter = cursor.columnDoubleOrNull("read_chapter"),
+                    readPage = cursor.getInt(cursor.getColumnIndexOrThrow("read_page")),
+                    unreadChapters = cursor.getInt(cursor.getColumnIndexOrThrow("unread_chapters")),
+                    lastReadAt = cursor.getLong(cursor.getColumnIndexOrThrow("last_read_at")),
                 )
             }
             return rows
@@ -426,6 +530,9 @@ class LibraryStore(context: Context) {
         followed = getInt(getColumnIndexOrThrow("followed")) != 0,
         addedAt = getLong(getColumnIndexOrThrow("added_at")),
         refreshedAt = getLong(getColumnIndexOrThrow("refreshed_at")),
+        altTitles = getString(getColumnIndexOrThrow("alt_titles")) ?: "",
+        popularityRank = getInt(getColumnIndexOrThrow("popularity_rank")),
+        bookmarkCount = getLong(getColumnIndexOrThrow("bookmark_count")),
     )
 
     private fun Cursor.toChapter(): ChapterRow = ChapterRow(
@@ -441,6 +548,9 @@ class LibraryStore(context: Context) {
         localDir = getString(getColumnIndexOrThrow("local_dir")),
         pagesJson = getString(getColumnIndexOrThrow("pages_json")),
         downloadedAt = columnLongOrNull("downloaded_at"),
+        earlyAccessUntil = getString(getColumnIndexOrThrow("early_access_until")),
+        isRead = getInt(getColumnIndexOrThrow("is_read")) != 0,
+        readAt = columnLongOrNull("read_at"),
     )
 
     private fun Cursor.columnLongOrNull(name: String): Long? {

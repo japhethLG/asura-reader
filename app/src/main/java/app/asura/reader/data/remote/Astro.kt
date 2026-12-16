@@ -34,23 +34,33 @@ object Astro {
     }
 
     /** Returns the decoded props of the first island whose component starts with [component]. */
-    fun props(html: String, component: String): JsonObject? {
+    fun props(html: String, component: String): JsonObject? =
+        allProps(html, component).firstOrNull()
+
+    /** Returns decoded props of every island whose component starts with [component]. */
+    fun allProps(html: String, component: String): List<JsonObject> {
         val marker = "component-url=\"/_astro/$component."
-        val at = html.indexOf(marker)
-        if (at < 0) return null
+        val out = mutableListOf<JsonObject>()
+        var searchFrom = 0
+        while (true) {
+            val at = html.indexOf(marker, searchFrom)
+            if (at < 0) break
 
-        val tagEnd = html.indexOf('>', at)
-        if (tagEnd < 0) return null
+            val tagEnd = html.indexOf('>', at)
+            if (tagEnd < 0) break
+            searchFrom = tagEnd + 1
 
-        val propsAt = html.indexOf("props=\"", at)
-        if (propsAt < 0 || propsAt > tagEnd) return null
+            val propsAt = html.indexOf("props=\"", at)
+            if (propsAt < 0 || propsAt > tagEnd) continue
 
-        val start = propsAt + "props=\"".length
-        val end = html.indexOf('"', start)
-        if (end < 0 || end > tagEnd) return null
+            val start = propsAt + "props=\"".length
+            val end = html.indexOf('"', start)
+            if (end < 0 || end > tagEnd) continue
 
-        val raw = unescape(html.substring(start, end))
-        return runCatching { decode(json.parseToJsonElement(raw).jsonObject) }.getOrNull()
+            val raw = unescape(html.substring(start, end))
+            runCatching { decode(json.parseToJsonElement(raw).jsonObject) }.getOrNull()?.let(out::add)
+        }
+        return out
     }
 
     fun decode(raw: JsonObject): JsonObject =
