@@ -58,6 +58,21 @@ class AsuraClient(
         .followRedirects(true)
         .build()
 
+    // Dedicated pool for background chapter downloads so foreground series/reader/home requests never queue behind them.
+    private val downloadHttp = OkHttpClient.Builder()
+        .dispatcher(okhttp3.Dispatcher().apply {
+            maxRequests = 16
+            maxRequestsPerHost = 6
+        })
+        .connectionPool(okhttp3.ConnectionPool(8, 3, TimeUnit.MINUTES))
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .callTimeout(60, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .followRedirects(true)
+        .build()
+
     // Home & Discovery ----------------------------------------------------------------
 
     fun home(): HomeFeed = parseHomeHtml(get("$base/"))
@@ -184,8 +199,11 @@ class AsuraClient(
         )
     }
 
-    fun chapter(slug: String, number: Double): ChapterDetail {
-        val html = get("$base/comics/$slug/chapter/${number.chapterKey()}")
+    fun chapter(slug: String, number: Double, useDownloadPool: Boolean = false): ChapterDetail {
+        val html = get(
+            url = "$base/comics/$slug/chapter/${number.chapterKey()}",
+            client = if (useDownloadPool) downloadHttp else http,
+        )
         val props = Astro.props(html, "ChapterReader")
             ?: throw IOException("Chapter payload missing for $slug ${number.chapterKey()}")
 
@@ -230,7 +248,7 @@ class AsuraClient(
             .header("Referer", SITE_REFERER)
             .build()
 
-        http.newCall(request).execute().use { response ->
+        downloadHttp.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("HTTP ${response.code} for $url")
             val body = response.body ?: throw IOException("Empty response for $url")
 
@@ -267,7 +285,7 @@ class AsuraClient(
             .header("Content-Type", "application/json")
             .build()
 
-        http.newCall(request).execute().use { response ->
+        downloadHttp.newCall(request).execute().use { response ->
             val raw = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 throw IOException("Session refresh failed (HTTP ${response.code})")
@@ -285,7 +303,7 @@ class AsuraClient(
             .header("Authorization", "Bearer $accessToken")
             .build()
 
-        http.newCall(request).execute().use { response ->
+        downloadHttp.newCall(request).execute().use { response ->
             val raw = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 throw IOException("Could not verify session (HTTP ${response.code})")
@@ -956,17 +974,17 @@ class AsuraClient(
         }
     }
 
-    private fun get(url: String): String {
+    private fun get(url: String, client: OkHttpClient = http): String {
         val initialToken = tokenProvider()?.takeIf { it.isNotBlank() }
-        val first = executeGet(url, initialToken)
+        val first = executeGet(url, initialToken, client)
         if (first != null) return first
         // HTTP 401 while signed in -> refresh access token and retry once.
         val refreshed = tokenRefresher()?.takeIf { it.isNotBlank() }
-        return executeGet(url, refreshed)
+        return executeGet(url, refreshed, client)
             ?: throw IOException("HTTP 401 for $url")
     }
 
-    private fun executeGet(url: String, token: String?): String? {
+    private fun executeGet(url: String, token: String?, client: OkHttpClient = http): String? {
         val builder = Request.Builder()
             .url(url)
             .header("User-Agent", BROWSER_USER_AGENT)
@@ -978,7 +996,7 @@ class AsuraClient(
             builder.header("Cookie", "access_token=$token")
         }
 
-        http.newCall(builder.build()).execute().use { response ->
+        client.newCall(builder.build()).execute().use { response ->
             if (response.code == 401 && !token.isNullOrBlank()) return null
             if (!response.isSuccessful) throw IOException("HTTP ${response.code} for $url")
             return response.body?.string() ?: throw IOException("Empty response for $url")

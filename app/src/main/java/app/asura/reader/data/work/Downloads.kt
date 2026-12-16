@@ -37,9 +37,10 @@ object Downloads {
         val store = Graph.store
         val networkType = if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
 
-        numbers.distinct().forEach { number ->
-            store.setChapterState(seriesId, number, ChapterState.QUEUED)
+        val unique = numbers.distinct()
+        store.setChaptersState(seriesId, unique, ChapterState.QUEUED)
 
+        unique.forEach { number ->
             val request = OneTimeWorkRequestBuilder<DownloadChapterWorker>()
                 .setConstraints(
                     Constraints.Builder()
@@ -73,8 +74,11 @@ object Downloads {
 
     suspend fun cancelSeries(context: Context, seriesId: Long) = withContext(Dispatchers.IO) {
         WorkManager.getInstance(context).cancelAllWorkByTag(tag(seriesId))
-        Graph.store.chapters(seriesId)
-            .filter { it.state == ChapterState.QUEUED || it.state == ChapterState.DOWNLOADING }
-            .forEach { Graph.store.setChapterState(seriesId, it.number, ChapterState.NONE) }
+        val activeNums = Graph.store.chapters(seriesId)
+            .filter { it.state == ChapterState.QUEUED || it.state == ChapterState.DOWNLOADING || it.state == ChapterState.FAILED }
+            .map { it.number }
+        if (activeNums.isNotEmpty()) {
+            Graph.store.setChaptersState(seriesId, activeNums, ChapterState.NONE)
+        }
     }
 }

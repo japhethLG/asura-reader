@@ -6,6 +6,7 @@ import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import app.asura.reader.data.remote.SeriesDetail
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 
 object ChapterState {
     const val NONE = 0
@@ -138,7 +139,7 @@ class LibraryStore(context: Context) {
     private val write: SQLiteDatabase get() = helper.writableDatabase
 
     private fun bump() {
-        changes.value = changes.value + 1
+        changes.update { it + 1 }
     }
 
     // Series ---------------------------------------------------------------------------
@@ -309,6 +310,29 @@ class LibraryStore(context: Context) {
             "series_id = ? AND number = ?",
             arrayOf(seriesId.toString(), number.toString()),
         )
+        bump()
+    }
+
+    fun setChaptersState(seriesId: Long, numbers: Collection<Double>, state: Int, progress: Int = 0) {
+        if (numbers.isEmpty()) return
+        write.beginTransaction()
+        try {
+            val values = ContentValues().apply {
+                put("state", state)
+                put("progress", progress)
+            }
+            numbers.forEach { number ->
+                write.update(
+                    "chapters",
+                    values,
+                    "series_id = ? AND number = ?",
+                    arrayOf(seriesId.toString(), number.toString()),
+                )
+            }
+            write.setTransactionSuccessful()
+        } finally {
+            write.endTransaction()
+        }
         bump()
     }
 
@@ -623,7 +647,9 @@ class LibraryStore(context: Context) {
             FROM chapters c
             JOIN series s ON s.id = c.series_id
             WHERE c.state IN (1, 2, 4)
-            ORDER BY c.state DESC, s.title COLLATE NOCASE, c.number DESC
+            ORDER BY CASE c.state WHEN 2 THEN 0 WHEN 1 THEN 1 ELSE 2 END,
+                     s.title COLLATE NOCASE,
+                     c.number ASC
         """.trimIndent()
 
         read.rawQuery(sql, null).use { cursor ->

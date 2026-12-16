@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -80,6 +81,7 @@ import app.asura.reader.ui.common.TypeBadge
 import app.asura.reader.ui.common.appViewModel
 import app.asura.reader.ui.theme.AsuraAccent
 import app.asura.reader.ui.theme.AsuraBg
+import app.asura.reader.ui.theme.AsuraCompleted
 import app.asura.reader.ui.theme.AsuraGold
 import app.asura.reader.ui.theme.AsuraHiatus
 import app.asura.reader.ui.theme.AsuraOutline
@@ -691,41 +693,42 @@ private fun LatestUpdateRow(
                             .padding(vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        when {
-                            isRead -> {
-                                Icon(
-                                    imageVector = Icons.Default.CheckCircle,
-                                    contentDescription = "Read",
-                                    tint = AsuraPurple.copy(alpha = 0.7f),
-                                    modifier = Modifier.size(13.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                            }
-                            chapter.isPremium -> {
-                                Box(
-                                    modifier = Modifier
-                                        .size(18.dp)
-                                        .background(AsuraHiatus.copy(alpha = 0.14f), RoundedCornerShape(4.dp)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Lock,
-                                        contentDescription = "Early access",
-                                        tint = AsuraHiatus,
-                                        modifier = Modifier.size(11.dp),
-                                    )
-                                }
-                                Spacer(Modifier.width(6.dp))
-                            }
-                            else -> {
-                                Box(
-                                    modifier = Modifier
-                                        .size(5.dp)
-                                        .background(AsuraPurple, CircleShape),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                            }
+                        // Uniform 18dp status badge for all chapter states with distinct semantic colors:
+                        // Green = Read, Amber = Locked/Early Access, Purple = New/Unread.
+                        val (badgeBg, badgeIcon, badgeTint, badgeDesc) = when {
+                            isRead -> Quad(
+                                AsuraCompleted.copy(alpha = 0.16f),
+                                Icons.Default.CheckCircle,
+                                AsuraCompleted,
+                                "Read",
+                            )
+                            chapter.isPremium -> Quad(
+                                AsuraHiatus.copy(alpha = 0.16f),
+                                Icons.Default.Lock,
+                                AsuraHiatus,
+                                "Early access",
+                            )
+                            else -> Quad(
+                                AsuraPurple.copy(alpha = 0.24f),
+                                Icons.Default.NewReleases,
+                                AsuraAccent,
+                                "New chapter",
+                            )
                         }
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .background(badgeBg, RoundedCornerShape(4.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = badgeIcon,
+                                contentDescription = badgeDesc,
+                                tint = badgeTint,
+                                modifier = Modifier.size(11.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(7.dp))
 
                         Text(
                             text = chapter.number.chapterLabel(),
@@ -753,6 +756,8 @@ private fun LatestUpdateRow(
         )
     }
 }
+
+private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
 @Composable
 private fun PopularRankRow(

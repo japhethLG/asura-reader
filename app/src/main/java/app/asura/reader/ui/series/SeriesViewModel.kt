@@ -87,18 +87,22 @@ class SeriesViewModel(
         }
 
     init {
+        // Subscribe to local DB changes immediately in its own coroutine so live download progress
+        // updates never wait behind a background network refresh.
         viewModelScope.launch {
-            resolve()
             idState.filterNotNull().collectLatest { id ->
                 repo.changes.collect { applyLocal(id) }
             }
         }
+        viewModelScope.launch {
+            resolve()
+        }
     }
 
     private suspend fun applyLocal(id: Long) {
-        val loaded = withContext(Dispatchers.IO) { store.chapters(id) }
-        val row = withContext(Dispatchers.IO) { store.series(id) }
-        val saved = withContext(Dispatchers.IO) { store.progressDetail(id) }
+        val (loaded, row, saved) = withContext(Dispatchers.IO) {
+            Triple(store.chapters(id), store.series(id), store.progressDetail(id))
+        }
         val hasSaved = saved != null && loaded.any { it.number == saved.chapter }
         val target = when {
             hasSaved -> saved.chapter
@@ -117,7 +121,7 @@ class SeriesViewModel(
         if (known != null) {
             applyLocal(known)
             loading = false
-            runCatching { repo.refresh(known) }
+            viewModelScope.launch { runCatching { repo.refresh(known) } }
             return
         }
 
@@ -134,14 +138,15 @@ class SeriesViewModel(
             idState.value = cached.id
             applyLocal(cached.id)
             loading = false
-            runCatching { repo.refresh(cached.id) }
+            viewModelScope.launch { runCatching { repo.refresh(cached.id) } }
             return
         }
 
         runCatching { repo.fetchAndStore(seriesSlug) }
             .onSuccess {
-                loading = false
                 idState.value = it.id
+                applyLocal(it.id)
+                loading = false
             }
             .onFailure {
                 error = it.message ?: "Could not load this series."
@@ -318,6 +323,23 @@ class SeriesViewModel(
     fun cancelDownload(number: Double) {
         val id = idState.value ?: return
         viewModelScope.launch { Downloads.cancel(Graph.app, id, number) }
+    }
+
+    fun cancelActiveDownloads() {
+        val id = idState.value ?: return
+        viewModelScope.launch {
+            Downloads.cancelSeries(Graph.app, id)
+            notice = "Cancelled active downloads."
+        }
+    }
+
+    fun retryFailedDownloads() {
+        val failed = chapters
+            .filter { it.state == app.asura.reader.data.local.ChapterState.FAILED }
+            .sortedBy { it.number }
+            .map { it.number }
+        if (failed.isEmpty()) return
+        download(failed, replace = true)
     }
 
     fun deleteAllDownloads() {

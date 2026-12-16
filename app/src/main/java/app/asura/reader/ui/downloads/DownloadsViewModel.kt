@@ -12,8 +12,10 @@ import app.asura.reader.data.local.ChapterState
 import app.asura.reader.data.local.DownloadedSeries
 import app.asura.reader.data.work.Downloads
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -38,7 +40,11 @@ class DownloadsViewModel : ViewModel() {
 
     init {
         viewModelScope.launch {
-            repo.changes.collect { refreshStorage() }
+            refreshStorage()
+            repo.changes.collectLatest {
+                delay(350L)
+                refreshStorage()
+            }
         }
     }
 

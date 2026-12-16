@@ -1,5 +1,10 @@
 package app.asura.reader.ui.browse
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,9 +40,10 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -116,6 +122,8 @@ fun BrowseScreen(
     val scope = rememberCoroutineScope()
     val searchFocus = remember { FocusRequester() }
     var showGenresSheet by remember { mutableStateOf(false) }
+    var filtersExpanded by remember { mutableStateOf(false) }
+    var pendingSearchFocus by remember { mutableStateOf(false) }
     var statusMenu by remember { mutableStateOf(false) }
     var typeMenu by remember { mutableStateOf(false) }
     var sortMenu by remember { mutableStateOf(false) }
@@ -133,9 +141,17 @@ fun BrowseScreen(
                 gridState.scrollToItem(0)
             }
             if (preset.focusSearch) {
-                runCatching { searchFocus.requestFocus() }
+                filtersExpanded = true
+                pendingSearchFocus = true
             }
             onConsumePreset()
+        }
+    }
+
+    LaunchedEffect(filtersExpanded, pendingSearchFocus) {
+        if (filtersExpanded && pendingSearchFocus) {
+            pendingSearchFocus = false
+            runCatching { searchFocus.requestFocus() }
         }
     }
 
@@ -158,11 +174,12 @@ fun BrowseScreen(
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Website-exact purple gradient filter banner (`from-[#1a0e28] to-[#2a1046]`)
+                // Collapsible purple gradient filter banner (`from-[#1a0e28] to-[#2a1046]`)
+                val totalActiveFilters = filter.activeFilterCount + (if (filter.query.isNotBlank()) 1 else 0)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(
                             Brush.horizontalGradient(
@@ -170,10 +187,16 @@ fun BrowseScreen(
                             ),
                         )
                         .border(1.dp, AsuraPurple.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { filtersExpanded = !filtersExpanded },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text(
                             text = "Browse Comics",
                             style = MaterialTheme.typography.titleMedium,
@@ -193,7 +216,7 @@ fun BrowseScreen(
                             )
                         }
                         Spacer(Modifier.weight(1f))
-                        if (filter.activeFilterCount > 0) {
+                        if (totalActiveFilters > 0) {
                             Text(
                                 text = "Reset",
                                 fontSize = 12.sp,
@@ -201,237 +224,313 @@ fun BrowseScreen(
                                 color = AsuraAccent,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(4.dp))
-                                    .clickable { viewModel.clearAllFilters() }
+                                    .clickable {
+                                        viewModel.onQueryChange("")
+                                        viewModel.clearAllFilters()
+                                    }
                                     .padding(horizontal = 6.dp, vertical = 2.dp),
                             )
+                            Spacer(Modifier.width(4.dp))
                         }
-                    }
-
-                    OutlinedTextField(
-                        value = filter.query,
-                        onValueChange = viewModel::onQueryChange,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(searchFocus),
-                        placeholder = { Text("Search comics…", fontSize = 13.sp, color = AsuraTextSubtle) },
-                        leadingIcon = {
-                            Icon(Icons.Default.Search, contentDescription = null, tint = AsuraTextSubtle, modifier = Modifier.size(18.dp))
-                        },
-                        trailingIcon = {
-                            if (filter.query.isNotEmpty()) {
-                                IconButton(onClick = { viewModel.onQueryChange("") }) {
-                                    Icon(Icons.Default.Close, contentDescription = "Clear search", modifier = Modifier.size(18.dp))
-                                }
-                            }
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(8.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = AsuraBg.copy(alpha = 0.85f),
-                            unfocusedContainerColor = AsuraBg.copy(alpha = 0.85f),
-                            focusedBorderColor = AsuraPurple,
-                            unfocusedBorderColor = AsuraOutline,
-                        ),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = {
-                            viewModel.submitSearch()
-                            keyboard?.hide()
-                        }),
-                    )
-
-                    if (filter.query.isBlank() && recentSearches.isNotEmpty()) {
                         Row(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(
+                                    if (filtersExpanded || totalActiveFilters > 0) {
+                                        AsuraPurple.copy(alpha = 0.28f)
+                                    } else {
+                                        AsuraBg.copy(alpha = 0.65f)
+                                    },
+                                )
+                                .border(
+                                    1.dp,
+                                    if (filtersExpanded || totalActiveFilters > 0) AsuraPurple.copy(alpha = 0.6f) else AsuraOutline,
+                                    RoundedCornerShape(6.dp),
+                                )
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            recentSearches.forEach { q ->
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = null,
+                                tint = AsuraAccent,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = if (totalActiveFilters > 0 && !filtersExpanded) {
+                                    "Filters ($totalActiveFilters)"
+                                } else {
+                                    "Filters"
+                                },
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                            )
+                            Icon(
+                                imageVector = if (filtersExpanded) {
+                                    Icons.Default.KeyboardArrowUp
+                                } else {
+                                    Icons.Default.KeyboardArrowDown
+                                },
+                                contentDescription = if (filtersExpanded) "Collapse filters" else "Expand filters",
+                                tint = AsuraAccent,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = filtersExpanded,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedTextField(
+                                value = filter.query,
+                                onValueChange = viewModel::onQueryChange,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(searchFocus),
+                                placeholder = { Text("Search comics…", fontSize = 13.sp, color = AsuraTextSubtle) },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Search, contentDescription = null, tint = AsuraTextSubtle, modifier = Modifier.size(18.dp))
+                                },
+                                trailingIcon = {
+                                    if (filter.query.isNotEmpty()) {
+                                        IconButton(onClick = { viewModel.onQueryChange("") }) {
+                                            Icon(Icons.Default.Close, contentDescription = "Clear search", modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(8.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = AsuraBg.copy(alpha = 0.85f),
+                                    unfocusedContainerColor = AsuraBg.copy(alpha = 0.85f),
+                                    focusedBorderColor = AsuraPurple,
+                                    unfocusedBorderColor = AsuraOutline,
+                                ),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = {
+                                    viewModel.submitSearch()
+                                    keyboard?.hide()
+                                }),
+                            )
+
+                            if (filter.query.isBlank() && recentSearches.isNotEmpty()) {
                                 Row(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(AsuraBg.copy(alpha = 0.72f))
-                                        .border(1.dp, AsuraOutline.copy(alpha = 0.8f), RoundedCornerShape(14.dp))
-                                        .clickable {
-                                            viewModel.onQueryChange(q)
-                                            keyboard?.hide()
-                                        }
-                                        .padding(start = 8.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Icon(Icons.Default.History, contentDescription = null, tint = AsuraTextSubtle, modifier = Modifier.size(13.dp))
-                                    Text(q, fontSize = 11.5.sp, color = AsuraTextMuted, maxLines = 1)
-                                    Icon(
-                                        Icons.Default.Close,
-                                        contentDescription = "Remove $q",
-                                        tint = AsuraTextSubtle,
+                                    recentSearches.forEach { q ->
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(AsuraBg.copy(alpha = 0.72f))
+                                                .border(1.dp, AsuraOutline.copy(alpha = 0.8f), RoundedCornerShape(14.dp))
+                                                .clickable {
+                                                    viewModel.onQueryChange(q)
+                                                    keyboard?.hide()
+                                                }
+                                                .padding(start = 8.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(Icons.Default.History, contentDescription = null, tint = AsuraTextSubtle, modifier = Modifier.size(13.dp))
+                                            Text(q, fontSize = 11.5.sp, color = AsuraTextMuted, maxLines = 1)
+                                            Icon(
+                                                Icons.Default.Close,
+                                                contentDescription = "Remove $q",
+                                                tint = AsuraTextSubtle,
+                                                modifier = Modifier
+                                                    .size(13.dp)
+                                                    .clickable { viewModel.deleteRecentSearch(q) },
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "Clear",
+                                        fontSize = 11.sp,
+                                        color = AsuraAccent,
+                                        fontWeight = FontWeight.Medium,
                                         modifier = Modifier
-                                            .size(13.dp)
-                                            .clickable { viewModel.deleteRecentSearch(q) },
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable { viewModel.clearRecentSearches() }
+                                            .padding(horizontal = 6.dp, vertical = 4.dp),
                                     )
                                 }
                             }
-                            Text(
-                                text = "Clear",
-                                fontSize = 11.sp,
-                                color = AsuraAccent,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { viewModel.clearRecentSearches() }
-                                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                            )
-                        }
-                    }
 
-                    // Inline 2x2 dropdown filter grid matching BrowseFilters on mobile
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        InlineDropdownTrigger(
-                            label = "Genre",
-                            value = when {
-                                filter.genres.isEmpty() -> "All"
-                                filter.genres.size == 1 -> viewModel.genreName(filter.genres.first())
-                                else -> "${filter.genres.size} selected"
-                            },
-                            active = filter.genres.isNotEmpty() || filter.minChapters != null,
-                            onClick = { showGenresSheet = true },
-                            modifier = Modifier.weight(1f),
-                        )
-
-                        Box(modifier = Modifier.weight(1f)) {
-                            val currentStatus = BrowseViewModel.StatusOption.entries
-                                .firstOrNull { it.value == filter.status }?.label ?: "All"
-                            InlineDropdownTrigger(
-                                label = "Status",
-                                value = currentStatus,
-                                active = filter.status != "all",
-                                onClick = { statusMenu = true },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            DropdownMenu(
-                                expanded = statusMenu,
-                                onDismissRequest = { statusMenu = false },
-                                containerColor = AsuraSurface,
-                            ) {
-                                BrowseViewModel.StatusOption.entries.forEach { opt ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                opt.label,
-                                                color = if (filter.status == opt.value) AsuraAccent else Color.White,
-                                                fontWeight = if (filter.status == opt.value) FontWeight.Bold else FontWeight.Normal,
-                                            )
-                                        },
-                                        onClick = {
-                                            statusMenu = false
-                                            viewModel.selectStatus(opt.value)
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            val currentType = BrowseViewModel.TypeOption.entries
-                                .firstOrNull { it.value == filter.type }?.label ?: "All"
-                            InlineDropdownTrigger(
-                                label = "Type",
-                                value = currentType,
-                                active = filter.type != "all",
-                                onClick = { typeMenu = true },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            DropdownMenu(
-                                expanded = typeMenu,
-                                onDismissRequest = { typeMenu = false },
-                                containerColor = AsuraSurface,
-                            ) {
-                                BrowseViewModel.TypeOption.entries.forEach { opt ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                opt.label,
-                                                color = if (filter.type == opt.value) AsuraAccent else Color.White,
-                                                fontWeight = if (filter.type == opt.value) FontWeight.Bold else FontWeight.Normal,
-                                            )
-                                        },
-                                        onClick = {
-                                            typeMenu = false
-                                            viewModel.selectType(opt.value)
-                                        },
-                                    )
-                                }
-                            }
-                        }
-
-                        Box(modifier = Modifier.weight(1f)) {
-                            val currentSort = BrowseViewModel.Sort.entries
-                                .firstOrNull { it.param == filter.sort }?.label ?: "Latest Update"
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            // Inline 2x2 dropdown filter grid matching BrowseFilters on mobile
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 InlineDropdownTrigger(
-                                    label = "Order",
-                                    value = currentSort,
-                                    active = filter.sort != "latest",
-                                    onClick = { sortMenu = true },
+                                    label = "Genre",
+                                    value = when {
+                                        filter.genres.isEmpty() -> "All"
+                                        filter.genres.size == 1 -> viewModel.genreName(filter.genres.first())
+                                        else -> "${filter.genres.size} selected"
+                                    },
+                                    active = filter.genres.isNotEmpty() || filter.minChapters != null,
+                                    onClick = { showGenresSheet = true },
                                     modifier = Modifier.weight(1f),
                                 )
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(AsuraBg.copy(alpha = 0.78f))
-                                        .border(1.dp, AsuraOutline, RoundedCornerShape(6.dp))
-                                        .clickable { viewModel.toggleOrder() },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = if (filter.order == "desc") {
-                                            Icons.Default.ArrowDownward
-                                        } else {
-                                            Icons.Default.ArrowUpward
-                                        },
-                                        contentDescription = "Toggle sort direction",
-                                        tint = AsuraAccent,
-                                        modifier = Modifier.size(16.dp),
+
+                                Box(modifier = Modifier.weight(1f)) {
+                                    val currentStatus = BrowseViewModel.StatusOption.entries
+                                        .firstOrNull { it.value == filter.status }?.label ?: "All"
+                                    InlineDropdownTrigger(
+                                        label = "Status",
+                                        value = currentStatus,
+                                        active = filter.status != "all",
+                                        onClick = { statusMenu = true },
+                                        modifier = Modifier.fillMaxWidth(),
                                     )
+                                    DropdownMenu(
+                                        expanded = statusMenu,
+                                        onDismissRequest = { statusMenu = false },
+                                        containerColor = AsuraSurface,
+                                    ) {
+                                        BrowseViewModel.StatusOption.entries.forEach { opt ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        opt.label,
+                                                        color = if (filter.status == opt.value) AsuraAccent else Color.White,
+                                                        fontWeight = if (filter.status == opt.value) FontWeight.Bold else FontWeight.Normal,
+                                                    )
+                                                },
+                                                onClick = {
+                                                    statusMenu = false
+                                                    viewModel.selectStatus(opt.value)
+                                                },
+                                            )
+                                        }
+                                    }
                                 }
                             }
-                            DropdownMenu(
-                                expanded = sortMenu,
-                                onDismissRequest = { sortMenu = false },
-                                containerColor = AsuraSurface,
-                            ) {
-                                BrowseViewModel.Sort.entries.forEach { opt ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                opt.label,
-                                                color = if (filter.sort == opt.param) AsuraAccent else Color.White,
-                                                fontWeight = if (filter.sort == opt.param) FontWeight.Bold else FontWeight.Normal,
-                                            )
-                                        },
-                                        onClick = {
-                                            sortMenu = false
-                                            viewModel.selectSort(opt)
-                                        },
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    val currentType = BrowseViewModel.TypeOption.entries
+                                        .firstOrNull { it.value == filter.type }?.label ?: "All"
+                                    InlineDropdownTrigger(
+                                        label = "Type",
+                                        value = currentType,
+                                        active = filter.type != "all",
+                                        onClick = { typeMenu = true },
+                                        modifier = Modifier.fillMaxWidth(),
                                     )
+                                    DropdownMenu(
+                                        expanded = typeMenu,
+                                        onDismissRequest = { typeMenu = false },
+                                        containerColor = AsuraSurface,
+                                    ) {
+                                        BrowseViewModel.TypeOption.entries.forEach { opt ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        opt.label,
+                                                        color = if (filter.type == opt.value) AsuraAccent else Color.White,
+                                                        fontWeight = if (filter.type == opt.value) FontWeight.Bold else FontWeight.Normal,
+                                                    )
+                                                },
+                                                onClick = {
+                                                    typeMenu = false
+                                                    viewModel.selectType(opt.value)
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Box(modifier = Modifier.weight(1f)) {
+                                    val currentSort = BrowseViewModel.Sort.entries
+                                        .firstOrNull { it.param == filter.sort }?.label ?: "Latest Update"
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        InlineDropdownTrigger(
+                                            label = "Order",
+                                            value = currentSort,
+                                            active = filter.sort != "latest",
+                                            onClick = { sortMenu = true },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(AsuraBg.copy(alpha = 0.78f))
+                                                .border(1.dp, AsuraOutline, RoundedCornerShape(6.dp))
+                                                .clickable { viewModel.toggleOrder() },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = if (filter.order == "desc") {
+                                                    Icons.Default.ArrowDownward
+                                                } else {
+                                                    Icons.Default.ArrowUpward
+                                                },
+                                                contentDescription = "Toggle sort direction",
+                                                tint = AsuraAccent,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+                                    DropdownMenu(
+                                        expanded = sortMenu,
+                                        onDismissRequest = { sortMenu = false },
+                                        containerColor = AsuraSurface,
+                                    ) {
+                                        BrowseViewModel.Sort.entries.forEach { opt ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        opt.label,
+                                                        color = if (filter.sort == opt.param) AsuraAccent else Color.White,
+                                                        fontWeight = if (filter.sort == opt.param) FontWeight.Bold else FontWeight.Normal,
+                                                    )
+                                                },
+                                                onClick = {
+                                                    sortMenu = false
+                                                    viewModel.selectSort(opt)
+                                                },
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
 
-                    // Active pills for multi-genres, author/artist, or min chapters
-                    if (filter.genres.isNotEmpty() || filter.author.isNotBlank() ||
-                        filter.artist.isNotBlank() || filter.minChapters != null
-                    ) {
+                    // Active filter chips remain visible even when collapsed so users can see & clear them in 1 tap
+                    val hasActivePills = filter.query.isNotBlank() ||
+                        filter.status != "all" ||
+                        filter.type != "all" ||
+                        filter.genres.isNotEmpty() ||
+                        filter.author.isNotBlank() ||
+                        filter.artist.isNotBlank() ||
+                        filter.minChapters != null
+                    if (hasActivePills) {
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
+                            if (!filtersExpanded && filter.query.isNotBlank()) {
+                                ActiveFilterChip(label = "\"${filter.query}\"", onRemove = { viewModel.onQueryChange("") })
+                            }
+                            if (!filtersExpanded && filter.status != "all") {
+                                val stLabel = BrowseViewModel.StatusOption.entries
+                                    .firstOrNull { it.value == filter.status }?.label ?: filter.status
+                                ActiveFilterChip(label = "Status: $stLabel", onRemove = { viewModel.selectStatus("all") })
+                            }
+                            if (!filtersExpanded && filter.type != "all") {
+                                val typeLabel = BrowseViewModel.TypeOption.entries
+                                    .firstOrNull { it.value == filter.type }?.label ?: filter.type
+                                ActiveFilterChip(label = "Type: $typeLabel", onRemove = { viewModel.selectType("all") })
+                            }
                             if (filter.author.isNotBlank()) {
                                 ActiveFilterChip(label = "Author: ${filter.author}", onRemove = viewModel::clearAuthor)
                             }
