@@ -1,6 +1,7 @@
 package app.asura.reader.data.remote
 
 import app.asura.reader.data.local.ChapterRow
+import app.asura.reader.data.work.NewChapterDetector
 import app.asura.reader.ui.reader.ChapterNeighbors
 import app.asura.reader.util.formatCompactCount
 import app.asura.reader.util.formatCountdown
@@ -93,5 +94,56 @@ class HomeAndReaderFeaturesTest {
         assertEquals("842", formatCompactCount(842))
         assertEquals("130.4K", formatCompactCount(130_420))
         assertEquals("1.2M", formatCompactCount(1_240_000))
+    }
+
+    @Test
+    fun detectsNewAndNewlyUnlockedChapters() {
+        val prev = listOf(
+            ChapterRow(1L, 10.0, 10L, null, null, 10, isPremium = false, 0, 0, null, null, null),
+            ChapterRow(1L, 11.0, 11L, null, null, 10, isPremium = true, 0, 0, null, null, null),
+        )
+        val latest = listOf(
+            ChapterRef(10L, 10.0, null, null, 10, isPremium = false),
+            ChapterRef(11L, 11.0, null, null, 10, isPremium = false), // unlocked!
+            ChapterRef(12.toLong(), 12.0, null, null, 10, isPremium = false), // brand new free!
+            ChapterRef(13L, 13.0, null, null, 10, isPremium = true), // still locked
+        )
+
+        val freeNew = NewChapterDetector.findNewlyAvailable(prev, latest, includePremium = false)
+        assertEquals(listOf(11.0, 12.0), freeNew.map { it.number })
+
+        val premNew = NewChapterDetector.findNewlyAvailable(prev, latest, includePremium = true)
+        assertEquals(listOf(12.0, 13.0), premNew.map { it.number })
+
+        // First fetch (empty previous) must not flood notifications
+        assertTrue(NewChapterDetector.findNewlyAvailable(emptyList(), latest, includePremium = false).isEmpty())
+    }
+
+    @Test
+    fun parsesAuthRefreshResponse() {
+        val json = """
+            {
+              "data": {
+                "access_token": "acc-123",
+                "refresh_token": "ref-456",
+                "user": {
+                  "id": 42,
+                  "username": "asura_fan",
+                  "email": "fan@example.com",
+                  "profile_picture_url": "https://cdn/avatar.webp",
+                  "role": "premium",
+                  "has_active_subscription": true
+                }
+              }
+            }
+        """.trimIndent()
+        val session = AsuraClient.parseAuthRefresh(json)
+        assertEquals("acc-123", session.accessToken)
+        assertEquals("ref-456", session.refreshToken)
+        assertEquals(42L, session.userId)
+        assertEquals("asura_fan", session.username)
+        assertEquals("fan@example.com", session.email)
+        assertEquals("https://cdn/avatar.webp", session.avatarUrl)
+        assertTrue(session.hasPremium)
     }
 }

@@ -1,5 +1,6 @@
 package app.asura.reader.data.remote
 
+import app.asura.reader.data.local.AccountSession
 import app.asura.reader.data.remote.Astro.array
 import app.asura.reader.data.remote.Astro.bool
 import app.asura.reader.data.remote.Astro.number
@@ -10,11 +11,18 @@ import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 
 /**
  * Reads the public Asura Scans pages and API. Nothing here needs a session: series pages
@@ -23,6 +31,7 @@ import okhttp3.Request
  */
 class AsuraClient(
     private val base: String = "https://asurascans.com",
+    private val tokenProvider: () -> String? = { null },
 ) {
 
     private val json = Json {
@@ -229,17 +238,129 @@ class AsuraClient(
         }
     }
 
+    // Account & Cloud Sync ------------------------------------------------------------
+
+    /**
+     * Exchanges a refresh token for a fresh access/refresh token pair + user profile.
+     * Matches `user.js` (`POST /api/auth/refresh`).
+     */
+    fun refreshSession(refreshToken: String): AccountSession {
+        val body = buildJsonObject { put("refresh_token", refreshToken) }
+            .toString()
+            .toRequestBody(JSON_MEDIA)
+        val request = Request.Builder()
+            .url("$base/api/auth/refresh")
+            .post(body)
+            .header("User-Agent", BROWSER_USER_AGENT)
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/json")
+            .build()
+
+        http.newCall(request).execute().use { response ->
+            val raw = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw IOException("Session refresh failed (HTTP ${response.code})")
+            }
+            return parseAuthRefresh(raw, fallbackRefresh = refreshToken)
+        }
+    }
+
+    /** Reads `/api/me/profile` with an existing access token (fallback if no refresh token). */
+    fun fetchProfile(accessToken: String, refreshToken: String = ""): AccountSession {
+        val request = Request.Builder()
+            .url("$base/api/me/profile")
+            .header("User-Agent", BROWSER_USER_AGENT)
+            .header("Accept", "application/json")
+            .header("Authorization", "Bearer $accessToken")
+            .build()
+
+        http.newCall(request).execute().use { response ->
+            val raw = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw IOException("Could not verify session (HTTP ${response.code})")
+            }
+            val root = json.parseToJsonElement(raw).jsonObject
+            val user = root.obj("data") ?: root.obj("user") ?: root
+            return parseUserObject(user, accessToken = accessToken, refreshToken = refreshToken)
+        }
+    }
+
+    fun logout(refreshToken: String?) {
+        val body = buildJsonObject {
+            if (!refreshToken.isNullOrBlank()) put("refresh_token", refreshToken)
+        }.toString().toRequestBody(JSON_MEDIA)
+        val builder = Request.Builder()
+            .url("$base/api/auth/logout")
+            .post(body)
+            .header("User-Agent", BROWSER_USER_AGENT)
+            .header("Content-Type", "application/json")
+        tokenProvider()?.let { builder.header("Authorization", "Bearer $it") }
+        runCatching { http.newCall(builder.build()).execute().close() }
+    }
+
+    fun bookmarks(limit: Int = 100): List<SeriesSummary> {
+        val root = json.parseToJsonElement(get("$base/api/me/bookmarks?limit=$limit")).jsonObject
+        return root.array("data").orEmpty().mapNotNull { element ->
+            val obj = element.asObject() ?: return@mapNotNull null
+            val target = obj.obj("series") ?: obj
+            val summary = target.toSummary()
+            if (summary.slug.isBlank()) null else summary
+        }
+    }
+
+    fun addBookmark(seriesId: Long): Boolean {
+        val token = tokenProvider() ?: return false
+        val request = Request.Builder()
+            .url("$base/api/bookmarks/$seriesId")
+            .post("".toRequestBody(JSON_MEDIA))
+            .header("User-Agent", BROWSER_USER_AGENT)
+            .header("Authorization", "Bearer $token")
+            .build()
+        return runCatching { http.newCall(request).execute().use { it.isSuccessful } }.getOrDefault(false)
+    }
+
+    fun removeBookmark(seriesId: Long): Boolean {
+        val token = tokenProvider() ?: return false
+        val request = Request.Builder()
+            .url("$base/api/bookmarks/$seriesId")
+            .delete()
+            .header("User-Agent", BROWSER_USER_AGENT)
+            .header("Authorization", "Bearer $token")
+            .build()
+        return runCatching { http.newCall(request).execute().use { it.isSuccessful } }.getOrDefault(false)
+    }
+
+    /** Returns map of series slug/id key -> highest chapter number read on the website. */
+    fun readChapters(): Map<String, Double> {
+        val root = json.parseToJsonElement(get("$base/api/me/read-chapters")).jsonObject
+        val data = root.obj("data") ?: return emptyMap()
+        val out = HashMap<String, Double>()
+        for ((key, value) in data) {
+            val highest = when (value) {
+                is JsonPrimitive -> value.doubleOrNull ?: 0.0
+                is JsonArray -> value.mapNotNull { (it as? JsonPrimitive)?.doubleOrNull }.maxOrNull() ?: 0.0
+                else -> 0.0
+            }
+            if (highest > 0.0) out[key] = highest
+        }
+        return out
+    }
+
     // Plumbing ------------------------------------------------------------------------
 
     private fun get(url: String): String {
-        val request = Request.Builder()
+        val builder = Request.Builder()
             .url(url)
             .header("User-Agent", BROWSER_USER_AGENT)
             .header("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
             .header("Accept-Language", "en-US,en;q=0.9")
-            .build()
 
-        http.newCall(request).execute().use { response ->
+        tokenProvider()?.takeIf { it.isNotBlank() }?.let { token ->
+            builder.header("Authorization", "Bearer $token")
+            builder.header("Cookie", "access_token=$token")
+        }
+
+        http.newCall(builder.build()).execute().use { response ->
             if (!response.isSuccessful) throw IOException("HTTP ${response.code} for $url")
             return response.body?.string() ?: throw IOException("Empty response for $url")
         }
@@ -254,7 +375,39 @@ class AsuraClient(
     companion object {
 
         const val SITE_LOGO_URL = "https://asurascans.com/images/logo.webp"
+        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val BANNER_REGEX = Regex("https://cdn\\.asurascans\\.com/asura-images/banners/[^\"'\\s>]+")
+        private val companionJson = Json { ignoreUnknownKeys = true; isLenient = true }
+
+        fun parseAuthRefresh(rawJson: String, fallbackRefresh: String = ""): AccountSession {
+            val root = companionJson.parseToJsonElement(rawJson).jsonObject
+            val data = root.obj("data") ?: root
+            val access = data.string("access_token")
+            if (access.isBlank()) throw IOException("Missing access token in auth response")
+            val refresh = data.string("refresh_token").ifBlank { fallbackRefresh }
+            val user = data.obj("user") ?: JsonObject(emptyMap())
+            return parseUserObject(user, accessToken = access, refreshToken = refresh)
+        }
+
+        private fun parseUserObject(
+            user: JsonObject,
+            accessToken: String,
+            refreshToken: String,
+        ): AccountSession {
+            val role = user.string("role")
+            val premium = user.bool("has_active_subscription") ||
+                role.lowercase() in setOf("premium", "mythic", "staff", "moderator", "uploader", "admin")
+            return AccountSession(
+                accessToken = accessToken,
+                refreshToken = refreshToken,
+                userId = user.number("id").toLong(),
+                username = user.string("username").ifBlank { user.string("email").substringBefore('@') },
+                email = user.string("email"),
+                avatarUrl = user.string("profile_picture_url").ifBlank { user.string("profile_picture") },
+                role = role,
+                hasPremium = premium,
+            )
+        }
 
         /**
          * Decodes the homepage SSR Astro islands into a structured [HomeFeed].

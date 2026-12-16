@@ -1,6 +1,8 @@
 package app.asura.reader.data
 
 import android.content.Context
+import app.asura.reader.data.local.AccountPrefs
+import app.asura.reader.data.local.AccountSession
 import app.asura.reader.data.local.ActiveDownload
 import app.asura.reader.data.local.ChapterRow
 import app.asura.reader.data.local.DownloadedSeries
@@ -39,9 +41,15 @@ data class ReaderContent(
     val recommended: List<SeriesSummary> = emptyList(),
 )
 
+data class SyncSummary(
+    val bookmarksImported: Int,
+    val historyUpdated: Int,
+)
+
 class LibraryRepository(
     private val api: AsuraClient,
     private val store: LibraryStore,
+    private val accountPrefs: AccountPrefs,
     private val context: Context,
 ) {
 
@@ -126,9 +134,94 @@ class LibraryRepository(
         ok to followed.size
     }
 
-    suspend fun follow(id: Long) = withContext(Dispatchers.IO) { store.setFollowed(id, true) }
+    suspend fun follow(id: Long) = withContext(Dispatchers.IO) {
+        store.setFollowed(id, true)
+        if (accountPrefs.current != null) runCatching { api.addBookmark(id) }
+    }
 
-    suspend fun unfollow(id: Long) = withContext(Dispatchers.IO) { store.setFollowed(id, false) }
+    suspend fun unfollow(id: Long) = withContext(Dispatchers.IO) {
+        store.setFollowed(id, false)
+        if (accountPrefs.current != null) runCatching { api.removeBookmark(id) }
+    }
+
+    suspend fun setAutoDownload(id: Long, enabled: Boolean) = withContext(Dispatchers.IO) {
+        store.setAutoDownload(id, enabled)
+    }
+
+    // Account & Cloud Sync ------------------------------------------------------------
+
+    /** Verifies a pasted refresh_token (or access_token), stores the session, and syncs library. */
+    suspend fun signInWithToken(rawToken: String): AccountSession = withContext(Dispatchers.IO) {
+        val trimmed = rawToken.trim().removePrefix("Bearer ").trim()
+        require(trimmed.isNotBlank()) { "Please paste a valid token." }
+        val session = runCatching { api.refreshSession(trimmed) }
+            .recoverCatching { api.fetchProfile(accessToken = trimmed) }
+            .getOrThrow()
+        accountPrefs.save(session)
+        runCatching { syncAccountInternal() }
+        accountPrefs.current ?: session
+    }
+
+    /** Completes sign-in after the interactive Asura login screen yields browser tokens. */
+    suspend fun signInFromBrowser(accessToken: String, refreshToken: String): AccountSession =
+        withContext(Dispatchers.IO) {
+            val session = when {
+                refreshToken.isNotBlank() -> runCatching { api.refreshSession(refreshToken) }
+                    .recoverCatching { api.fetchProfile(accessToken, refreshToken) }
+                    .getOrThrow()
+                accessToken.isNotBlank() -> api.fetchProfile(accessToken)
+                else -> error("No session tokens were returned.")
+            }
+            accountPrefs.save(session)
+            runCatching { syncAccountInternal() }
+            accountPrefs.current ?: session
+        }
+
+    suspend fun syncAccount(): SyncSummary = withContext(Dispatchers.IO) {
+        syncAccountInternal()
+    }
+
+    private suspend fun syncAccountInternal(): SyncSummary {
+        val current = accountPrefs.current ?: error("Not signed in")
+        val refreshed = if (current.refreshToken.isNotBlank()) {
+            runCatching { api.refreshSession(current.refreshToken) }.getOrDefault(current)
+        } else {
+            current
+        }
+        accountPrefs.save(refreshed)
+
+        var imported = 0
+        val cloudBookmarks = runCatching { api.bookmarks(limit = 100) }.getOrDefault(emptyList())
+        for (summary in cloudBookmarks) {
+            val local = store.series(summary.id) ?: store.seriesBySlug(summary.slug)
+            if (local == null) {
+                if (runCatching { fetchAndStore(summary.slug, follow = true) }.isSuccess) imported++
+            } else if (!local.followed) {
+                store.setFollowed(local.id, true)
+                imported++
+            }
+        }
+
+        var historyUpdated = 0
+        val cloudRead = runCatching { api.readChapters() }.getOrDefault(emptyMap())
+        for ((key, maxChapter) in cloudRead) {
+            val local = key.toLongOrNull()?.let { store.series(it) }
+                ?: store.seriesBySlug(key)
+                ?: store.seriesBySlug("$key-a2cee785")
+                ?: continue
+            store.markChaptersReadUpTo(local.id, maxChapter)
+            historyUpdated++
+        }
+
+        accountPrefs.markSynced()
+        return SyncSummary(bookmarksImported = imported, historyUpdated = historyUpdated)
+    }
+
+    suspend fun signOut() = withContext(Dispatchers.IO) {
+        val refresh = accountPrefs.current?.refreshToken
+        api.logout(refresh)
+        accountPrefs.clear()
+    }
 
     suspend fun markChapterRead(seriesId: Long, number: Double, read: Boolean = true) =
         withContext(Dispatchers.IO) { store.markChapterRead(seriesId, number, read) }

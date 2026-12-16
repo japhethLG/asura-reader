@@ -34,6 +34,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CheckCircle
@@ -202,6 +203,7 @@ fun SeriesScreen(
                         onSelectFilter = viewModel::selectChapterFilter,
                         onRead = { target -> onRead(series.id, target) },
                         onToggleFollow = viewModel::toggleFollow,
+                        onToggleAutoDownload = viewModel::toggleAutoDownload,
                         onCoverClick = { showCoverViewer = true },
                         onGenreClick = onGenreClick,
                         onAuthorClick = onAuthorClick,
@@ -252,6 +254,7 @@ private fun SeriesBody(
     onSelectFilter: (SeriesViewModel.ChapterFilter) -> Unit,
     onRead: (Double) -> Unit,
     onToggleFollow: () -> Unit,
+    onToggleAutoDownload: () -> Unit,
     onCoverClick: () -> Unit,
     onGenreClick: (String) -> Unit,
     onAuthorClick: (String) -> Unit,
@@ -281,6 +284,7 @@ private fun SeriesBody(
                 latestChapter = latestChapter,
                 onRead = onRead,
                 onToggleFollow = onToggleFollow,
+                onToggleAutoDownload = onToggleAutoDownload,
                 onCoverClick = onCoverClick,
                 onGenreClick = onGenreClick,
                 onAuthorClick = onAuthorClick,
@@ -450,6 +454,7 @@ private fun SeriesHeader(
     latestChapter: Double?,
     onRead: (Double) -> Unit,
     onToggleFollow: () -> Unit,
+    onToggleAutoDownload: () -> Unit,
     onCoverClick: () -> Unit,
     onGenreClick: (String) -> Unit,
     onAuthorClick: (String) -> Unit,
@@ -696,6 +701,32 @@ private fun SeriesHeader(
                             containerColor = AsuraSurface,
                         ) {
                             DropdownMenuItem(
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Default.Autorenew,
+                                        contentDescription = null,
+                                        tint = if (series.autoDownload) AsuraGold else AsuraTextSubtle,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                text = {
+                                    Text(
+                                        text = if (series.autoDownload) {
+                                            "Auto-download new: ON"
+                                        } else {
+                                            "Auto-download new chapters"
+                                        },
+                                        color = if (series.autoDownload) AsuraGold else Color.White,
+                                        fontWeight = if (series.autoDownload) FontWeight.Bold else FontWeight.Normal,
+                                    )
+                                },
+                                onClick = {
+                                    downloadMenuOpen = false
+                                    onToggleAutoDownload()
+                                },
+                            )
+                            HorizontalDivider(color = AsuraOutline)
+                            DropdownMenuItem(
                                 text = { Text("Next 5 unread chapters") },
                                 onClick = {
                                     downloadMenuOpen = false
@@ -734,6 +765,52 @@ private fun SeriesHeader(
                                 )
                             }
                         }
+                    }
+                }
+
+                // Quick auto-download status pill when enabled (or quick toggle for followed series)
+                if (series.followed || series.autoDownload) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                if (series.autoDownload) AsuraPurple.copy(alpha = 0.2f) else Color.White.copy(alpha = 0.04f),
+                            )
+                            .border(
+                                1.dp,
+                                if (series.autoDownload) AsuraPurple.copy(alpha = 0.6f) else AsuraOutline,
+                                RoundedCornerShape(8.dp),
+                            )
+                            .clickable(onClick = onToggleAutoDownload)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Autorenew,
+                            contentDescription = null,
+                            tint = if (series.autoDownload) AsuraGold else AsuraTextSubtle,
+                            modifier = Modifier.size(17.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (series.autoDownload) {
+                                "Auto-download new chapters is ON"
+                            } else {
+                                "Auto-download new chapters"
+                            },
+                            fontSize = 12.sp,
+                            fontWeight = if (series.autoDownload) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (series.autoDownload) Color.White else AsuraTextMuted,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = if (series.autoDownload) "ON" else "OFF",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (series.autoDownload) AsuraGold else AsuraTextSubtle,
+                        )
                     }
                 }
             }

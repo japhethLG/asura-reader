@@ -9,6 +9,7 @@ import app.asura.reader.data.Graph
 import app.asura.reader.data.local.ChapterRow
 import app.asura.reader.data.local.SeriesRow
 import app.asura.reader.data.remote.chapterKey
+import app.asura.reader.data.work.ChapterChecker
 import app.asura.reader.data.work.Downloads
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -184,6 +185,25 @@ class SeriesViewModel(
             } else {
                 repo.follow(id)
                 notice = "Added to Library."
+            }
+        }
+    }
+
+    fun toggleAutoDownload() {
+        val id = idState.value ?: return
+        val current = series ?: return
+        val next = !current.autoDownload
+        viewModelScope.launch {
+            if (next && !current.followed) {
+                repo.follow(id)
+            }
+            repo.setAutoDownload(id, next)
+            if (next) {
+                Graph.appPrefs.update { it.copy(checkNewChapters = true, autoDownloadEnabled = true) }
+                ChapterChecker.syncSchedule(Graph.app)
+                notice = "Auto-download enabled for new chapters."
+            } else {
+                notice = "Auto-download turned off for this series."
             }
         }
     }

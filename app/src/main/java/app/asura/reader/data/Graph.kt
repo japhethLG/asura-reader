@@ -1,6 +1,8 @@
 package app.asura.reader.data
 
 import android.app.Application
+import app.asura.reader.data.local.AccountPrefs
+import app.asura.reader.data.local.AppPrefs
 import app.asura.reader.data.local.LibraryStore
 import app.asura.reader.data.local.ReaderPrefs
 import app.asura.reader.data.remote.AsuraClient
@@ -16,9 +18,15 @@ object Graph {
         private set
 
     val store: LibraryStore by lazy { LibraryStore(app) }
-    val api: AsuraClient by lazy { AsuraClient() }
-    val repo: LibraryRepository by lazy { LibraryRepository(api, store, app) }
+    val appPrefs: AppPrefs by lazy { AppPrefs(app) }
+    val accountPrefs: AccountPrefs by lazy { AccountPrefs(app) }
     val readerPrefs: ReaderPrefs by lazy { ReaderPrefs(app) }
+    val api: AsuraClient by lazy {
+        AsuraClient(
+            tokenProvider = { accountPrefs.current?.accessToken?.takeIf { it.isNotBlank() } },
+        )
+    }
+    val repo: LibraryRepository by lazy { LibraryRepository(api, store, accountPrefs, app) }
 
     /** Plain HTTP client for GitHub OTA checks and APK downloads. */
     val updateHttp: OkHttpClient by lazy {

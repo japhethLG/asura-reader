@@ -1,0 +1,673 @@
+package app.asura.reader.ui.settings
+
+import android.Manifest
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Login
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.asura.reader.BuildConfig
+import app.asura.reader.data.Graph
+import app.asura.reader.data.local.AccountSession
+import app.asura.reader.data.local.AppPrefs
+import app.asura.reader.data.local.ReadingWidth
+import app.asura.reader.data.work.AppNotifications
+import app.asura.reader.data.work.ChapterChecker
+import app.asura.reader.ui.common.AsuraSegmentedTabs
+import app.asura.reader.ui.common.ScreenScaffold
+import app.asura.reader.ui.theme.AsuraAccent
+import app.asura.reader.ui.theme.AsuraGold
+import app.asura.reader.ui.theme.AsuraHiatus
+import app.asura.reader.ui.theme.AsuraOutline
+import app.asura.reader.ui.theme.AsuraPurple
+import app.asura.reader.ui.theme.AsuraSurface
+import app.asura.reader.ui.theme.AsuraSurfaceHigh
+import app.asura.reader.ui.theme.AsuraTextMuted
+import app.asura.reader.ui.theme.AsuraTextSubtle
+import app.asura.reader.util.formatBytes
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import java.text.DateFormat
+import java.util.Date
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@Composable
+fun SettingsScreen(
+    onBack: () -> Unit,
+    onOpenLogin: () -> Unit,
+    onCheckAppUpdates: () -> Unit,
+    hasAppUpdate: Boolean,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val appSettings by Graph.appPrefs.settings.collectAsStateWithLifecycle()
+    val readerSettings by Graph.readerPrefs.settings.collectAsStateWithLifecycle()
+    val session by Graph.accountPrefs.session.collectAsStateWithLifecycle()
+
+    var checkingNow by remember { mutableStateOf(false) }
+    var syncingAccount by remember { mutableStateOf(false) }
+    var downloadBytes by remember { mutableLongStateOf(0L) }
+    var cacheBytes by remember { mutableLongStateOf(0L) }
+    var notifPermissionGranted by remember { mutableStateOf(AppNotifications.hasPermission(context)) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        notifPermissionGranted = granted || AppNotifications.hasPermission(context)
+        if (!notifPermissionGranted) {
+            scope.launch {
+                snackbarHostState.showSnackbar("Enable notifications in Android system settings to receive alerts.")
+            }
+        }
+    }
+
+    fun reloadStorage() {
+        scope.launch {
+            val (dl, cache) = withContext(Dispatchers.IO) {
+                val downloaded = Graph.store.downloadedSeries()
+                val dlTotal = downloaded.sumOf { Graph.repo.seriesStorageBytes(it.seriesId) }
+                dlTotal to Graph.repo.onlineCacheBytes()
+            }
+            downloadBytes = dl
+            cacheBytes = cache
+        }
+    }
+
+    LaunchedEffect(Unit) { reloadStorage() }
+
+    ScreenScaffold(
+        title = "Settings",
+        purpleHeader = true,
+        navigationIcon = {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+            }
+        },
+    ) { padding ->
+        Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().navigationBarsPadding(),
+                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                // 1. Account Section
+                item(key = "account") {
+                    SettingsCard(title = "Asura Account") {
+                        AccountSectionContent(
+                            session = session,
+                            syncing = syncingAccount,
+                            onSignIn = onOpenLogin,
+                            onSync = {
+                                if (syncingAccount) return@AccountSectionContent
+                                scope.launch {
+                                    syncingAccount = true
+                                    runCatching { Graph.repo.syncAccount() }
+                                        .onSuccess { report ->
+                                            snackbarHostState.showSnackbar(
+                                                "Synced account: ${report.bookmarksImported} bookmarks imported, ${report.historyUpdated} read series updated.",
+                                            )
+                                        }
+                                        .onFailure {
+                                            snackbarHostState.showSnackbar(
+                                                "Sync failed: ${it.message ?: "check your session"}",
+                                            )
+                                        }
+                                    syncingAccount = false
+                                }
+                            },
+                            onSignOut = {
+                                scope.launch {
+                                    Graph.repo.signOut()
+                                    snackbarHostState.showSnackbar("Signed out.")
+                                }
+                            },
+                        )
+                    }
+                }
+
+                // 2. Auto-Download & Library Checks
+                item(key = "auto-download") {
+                    SettingsCard(title = "New Chapters & Auto-Download") {
+                        SwitchSetting(
+                            title = "Check followed titles in background",
+                            subtitle = if (appSettings.lastChapterCheckAt > 0L) {
+                                "Last checked: ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(appSettings.lastChapterCheckAt))}"
+                            } else {
+                                "Periodically checks your followed library for new chapters"
+                            },
+                            checked = appSettings.checkNewChapters,
+                            onCheckedChange = { enabled ->
+                                Graph.appPrefs.update { it.copy(checkNewChapters = enabled) }
+                                ChapterChecker.syncSchedule(context)
+                            },
+                        )
+
+                        if (appSettings.checkNewChapters) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = "Check interval",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = AsuraTextMuted,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            AsuraSegmentedTabs(
+                                options = AppPrefs.CHECK_INTERVALS.map { it to "${it}h" },
+                                selected = appSettings.checkIntervalHours,
+                                onSelect = { hours ->
+                                    Graph.appPrefs.update { it.copy(checkIntervalHours = hours) }
+                                    ChapterChecker.syncSchedule(context)
+                                },
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            SwitchSetting(
+                                title = "Check on Wi-Fi only",
+                                subtitle = "Wait for an unmetered network before checking",
+                                checked = appSettings.checkWifiOnly,
+                                onCheckedChange = { wifi ->
+                                    Graph.appPrefs.update { it.copy(checkWifiOnly = wifi) }
+                                    ChapterChecker.syncSchedule(context)
+                                },
+                            )
+                        }
+
+                        HorizontalDivider(color = AsuraOutline, modifier = Modifier.padding(vertical = 8.dp))
+
+                        SwitchSetting(
+                            title = "Auto-download new chapters",
+                            subtitle = "Automatically queue newly released chapters for offline reading",
+                            checked = appSettings.autoDownloadEnabled,
+                            onCheckedChange = { enabled ->
+                                Graph.appPrefs.update { it.copy(autoDownloadEnabled = enabled) }
+                                if (enabled && !appSettings.checkNewChapters) {
+                                    Graph.appPrefs.update { it.copy(checkNewChapters = true) }
+                                    ChapterChecker.syncSchedule(context)
+                                }
+                            },
+                        )
+
+                        if (appSettings.autoDownloadEnabled) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = "Auto-download scope",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = AsuraTextMuted,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            AsuraSegmentedTabs(
+                                options = listOf(
+                                    false to "Marked titles only",
+                                    true to "All followed titles",
+                                ),
+                                selected = appSettings.autoDownloadAllFollowed,
+                                onSelect = { all ->
+                                    Graph.appPrefs.update { it.copy(autoDownloadAllFollowed = all) }
+                                },
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = if (appSettings.autoDownloadAllFollowed) {
+                                    "Every followed series will auto-download new chapters."
+                                } else {
+                                    "Toggle \"Auto-download\" on any series page to mark it."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AsuraTextSubtle,
+                            )
+                        }
+
+                        Spacer(Modifier.height(6.dp))
+                        SwitchSetting(
+                            title = "Auto-download on Wi-Fi only",
+                            subtitle = "Only download queued chapters automatically on Wi-Fi",
+                            checked = appSettings.autoDownloadWifiOnly,
+                            onCheckedChange = { wifi ->
+                                Graph.appPrefs.update { it.copy(autoDownloadWifiOnly = wifi) }
+                            },
+                        )
+
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = {
+                                if (checkingNow) return@OutlinedButton
+                                scope.launch {
+                                    checkingNow = true
+                                    val report = ChapterChecker.runCheck(context)
+                                    val msg = when {
+                                        report.seriesChecked == 0 -> "Follow at least one series to check for updates."
+                                        report.newChaptersFound == 0 -> "Checked ${report.seriesChecked} series — no new chapters yet."
+                                        report.chaptersAutoQueued > 0 ->
+                                            "Found ${report.newChaptersFound} new chapter(s); auto-queued ${report.chaptersAutoQueued}."
+                                        else -> "Found ${report.newChaptersFound} new chapter(s) across ${report.seriesChecked} series."
+                                    }
+                                    snackbarHostState.showSnackbar(msg)
+                                    checkingNow = false
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp),
+                        ) {
+                            if (checkingNow) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = AsuraPurple,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Checking library…")
+                            } else {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Check for new chapters now")
+                            }
+                        }
+                    }
+                }
+
+                // 3. Notifications
+                item(key = "notifications") {
+                    SettingsCard(title = "Notifications") {
+                        if (!notifPermissionGranted) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(AsuraHiatus.copy(alpha = 0.14f))
+                                    .border(1.dp, AsuraHiatus.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    Icons.Default.NotificationsActive,
+                                    contentDescription = null,
+                                    tint = AsuraHiatus,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Notification permission is off.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = {
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                            permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        } else {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(
+                                                        Settings.EXTRA_APP_PACKAGE,
+                                                        context.packageName,
+                                                    ),
+                                                )
+                                            }
+                                        }
+                                    },
+                                ) {
+                                    Text("Allow", color = AsuraGold, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                        }
+
+                        SwitchSetting(
+                            title = "New chapter alerts",
+                            subtitle = "Notify when followed or marked titles release new chapters",
+                            checked = appSettings.notifyNewChapters,
+                            onCheckedChange = { v ->
+                                Graph.appPrefs.update { it.copy(notifyNewChapters = v) }
+                            },
+                        )
+                        SwitchSetting(
+                            title = "Download completed alerts",
+                            subtitle = "Notify when a chapter finishes downloading for offline reading",
+                            checked = appSettings.notifyDownloads,
+                            onCheckedChange = { v ->
+                                Graph.appPrefs.update { it.copy(notifyDownloads = v) }
+                            },
+                        )
+                    }
+                }
+
+                // 4. Reader Defaults
+                item(key = "reader-defaults") {
+                    SettingsCard(title = "Reader Defaults") {
+                        Text("Reading Width", style = MaterialTheme.typography.labelMedium, color = AsuraTextMuted)
+                        Spacer(Modifier.height(6.dp))
+                        AsuraSegmentedTabs(
+                            options = ReadingWidth.entries.map { it to it.label },
+                            selected = readerSettings.width,
+                            onSelect = { w -> Graph.readerPrefs.update { it.copy(width = w) } },
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Text("Page Spacing", style = MaterialTheme.typography.labelMedium, color = AsuraTextMuted)
+                        Spacer(Modifier.height(6.dp))
+                        AsuraSegmentedTabs(
+                            options = listOf(0 to "Seamless", 4 to "Small", 8 to "Wide"),
+                            selected = readerSettings.pageGapDp,
+                            onSelect = { g -> Graph.readerPrefs.update { it.copy(pageGapDp = g) } },
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        SwitchSetting(
+                            title = "Volume-key scrolling",
+                            subtitle = "Scroll pages using hardware volume buttons",
+                            checked = readerSettings.volumeKeyScroll,
+                            onCheckedChange = { v -> Graph.readerPrefs.update { it.copy(volumeKeyScroll = v) } },
+                        )
+                        SwitchSetting(
+                            title = "Tap-zone scrolling",
+                            subtitle = "Tap top/bottom edges to scroll, center for controls",
+                            checked = readerSettings.tapZones,
+                            onCheckedChange = { v -> Graph.readerPrefs.update { it.copy(tapZones = v) } },
+                        )
+                        SwitchSetting(
+                            title = "Keep screen awake",
+                            subtitle = "Prevent sleep while reading chapters",
+                            checked = readerSettings.keepScreenOn,
+                            onCheckedChange = { v -> Graph.readerPrefs.update { it.copy(keepScreenOn = v) } },
+                        )
+                    }
+                }
+
+                // 5. Storage & App Updates
+                item(key = "storage-about") {
+                    SettingsCard(title = "Storage & App") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Offline downloads", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                                Text(
+                                    text = "${formatBytes(downloadBytes)} downloaded · ${formatBytes(cacheBytes)} reader cache",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AsuraTextSubtle,
+                                )
+                            }
+                            if (cacheBytes > 0L) {
+                                TextButton(
+                                    onClick = {
+                                        scope.launch {
+                                            Graph.repo.clearOnlineCache()
+                                            reloadStorage()
+                                            snackbarHostState.showSnackbar("Online reader cache cleared.")
+                                        }
+                                    },
+                                ) {
+                                    Icon(Icons.Default.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp), tint = AsuraAccent)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Clear cache", fontSize = 12.sp, color = AsuraAccent)
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = AsuraOutline, modifier = Modifier.padding(vertical = 8.dp))
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(onClick = onCheckAppUpdates)
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SystemUpdate,
+                                contentDescription = null,
+                                tint = if (hasAppUpdate) AsuraGold else AsuraAccent,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("App updates", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                                Text(
+                                    text = "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})" +
+                                        if (hasAppUpdate) " · Update available" else "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (hasAppUpdate) AsuraGold else AsuraTextSubtle,
+                                )
+                            }
+                            Text("Check", fontSize = 12.sp, color = AsuraAccent, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AccountSectionContent(
+    session: AccountSession?,
+    syncing: Boolean,
+    onSignIn: () -> Unit,
+    onSync: () -> Unit,
+    onSignOut: () -> Unit,
+) {
+    if (session == null) {
+        Text(
+            text = "Sign in to sync your Asura Scans bookmarks, reading history, and unlock early-access chapters if your account has a subscription.",
+            style = MaterialTheme.typography.bodySmall,
+            color = AsuraTextMuted,
+            lineHeight = 18.sp,
+        )
+        Spacer(Modifier.height(10.dp))
+        Button(
+            onClick = onSignIn,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(8.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = AsuraPurple),
+        ) {
+            Icon(Icons.AutoMirrored.Filled.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Sign in to Asura Scans", fontWeight = FontWeight.Bold)
+        }
+    } else {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (session.avatarUrl.isNotBlank()) {
+                AsyncImage(
+                    model = ImageRequest.Builder(LocalContext.current)
+                        .data(session.avatarUrl)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = session.username,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(44.dp).clip(CircleShape),
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(AsuraPurple.copy(alpha = 0.25f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Default.Person, contentDescription = null, tint = AsuraAccent)
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = session.username.ifBlank { "Asura Member" },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (session.hasPremium) {
+                        Text(
+                            text = "PREMIUM",
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFF13111A),
+                            modifier = Modifier
+                                .background(AsuraGold, RoundedCornerShape(4.dp))
+                                .padding(horizontal = 5.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                if (session.email.isNotBlank()) {
+                    Text(
+                        text = session.email,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AsuraTextSubtle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = onSync,
+                enabled = !syncing,
+                modifier = Modifier.weight(1.3f),
+                shape = RoundedCornerShape(8.dp),
+            ) {
+                if (syncing) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = AsuraPurple)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Syncing…")
+                } else {
+                    Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Sync now")
+                }
+            }
+            OutlinedButton(
+                onClick = onSignOut,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(8.dp),
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Sign out")
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsCard(
+    title: String,
+    content: @Composable () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(AsuraSurface)
+            .border(1.dp, AsuraOutline, RoundedCornerShape(10.dp))
+            .padding(14.dp),
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = AsuraAccent,
+        )
+        Spacer(Modifier.height(10.dp))
+        content()
+    }
+}
+
+@Composable
+private fun SwitchSetting(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, color = Color.White)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = AsuraTextSubtle)
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}

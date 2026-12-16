@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -64,7 +65,11 @@ import app.asura.reader.ui.theme.AsuraTextSubtle
 import app.asura.reader.util.formatBytes
 
 @Composable
-fun DownloadsScreen(onOpenSeries: (Long) -> Unit, onBrowse: () -> Unit) {
+fun DownloadsScreen(
+    onOpenSeries: (Long) -> Unit,
+    onBrowse: () -> Unit,
+    onOpenSettings: () -> Unit = {},
+) {
     val viewModel: DownloadsViewModel = appViewModel { DownloadsViewModel() }
     val active by viewModel.active.collectAsStateWithLifecycle()
     val series by viewModel.series.collectAsStateWithLifecycle()
@@ -79,7 +84,16 @@ fun DownloadsScreen(onOpenSeries: (Long) -> Unit, onBrowse: () -> Unit) {
     val totalDownloadBytes = viewModel.seriesBytes.values.sum()
     val hasFailed = active.any { it.state == ChapterState.FAILED }
 
-    ScreenScaffold(title = "Downloads", purpleHeader = true, showLogo = true) { padding ->
+    ScreenScaffold(
+        title = "Downloads",
+        purpleHeader = true,
+        showLogo = true,
+        actions = {
+            IconButton(onClick = onOpenSettings) {
+                Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Color.White)
+            }
+        },
+    ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             if (active.isEmpty() && series.isEmpty() && viewModel.cacheBytes == 0L) {
                 EmptyState(

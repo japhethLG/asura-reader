@@ -66,6 +66,15 @@ class DownloadChapterWorker(
                 pagesJson = PageCodec.encode(detail.pages),
                 pageCount = detail.pages.size,
             )
+            if (Graph.appPrefs.current.notifyDownloads) {
+                val title = store.series(seriesId)?.title.orEmpty()
+                AppNotifications.notifyChapterDownloaded(
+                    context = applicationContext,
+                    seriesId = seriesId,
+                    seriesTitle = title,
+                    chapterNumber = number,
+                )
+            }
             Result.success()
         } catch (cancelled: CancellationException) {
             store.setChapterState(seriesId, number, ChapterState.NONE)

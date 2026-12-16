@@ -28,7 +28,8 @@ class LibraryDb(context: Context) : SQLiteOpenHelper(context, NAME, null, VERSIO
                 alt_titles TEXT NOT NULL DEFAULT '',
                 popularity_rank INTEGER NOT NULL DEFAULT 0,
                 bookmark_count INTEGER NOT NULL DEFAULT 0,
-                banner TEXT NOT NULL DEFAULT ''
+                banner TEXT NOT NULL DEFAULT '',
+                auto_download INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent(),
         )
@@ -79,10 +80,13 @@ class LibraryDb(context: Context) : SQLiteOpenHelper(context, NAME, null, VERSIO
         if (oldVersion < 3) {
             db.execSQL("ALTER TABLE series ADD COLUMN banner TEXT NOT NULL DEFAULT ''")
         }
+        if (oldVersion < 4) {
+            db.execSQL("ALTER TABLE series ADD COLUMN auto_download INTEGER NOT NULL DEFAULT 0")
+        }
     }
 
     companion object {
         private const val NAME = "asura-library.db"
-        private const val VERSION = 3
+        private const val VERSION = 4
     }
 }

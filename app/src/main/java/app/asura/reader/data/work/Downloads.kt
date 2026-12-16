@@ -29,11 +29,13 @@ object Downloads {
         slug: String,
         numbers: List<Double>,
         replace: Boolean = false,
+        wifiOnly: Boolean = false,
     ) = withContext(Dispatchers.IO) {
         if (numbers.isEmpty()) return@withContext
 
         val workManager = WorkManager.getInstance(context)
         val store = Graph.store
+        val networkType = if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
 
         numbers.distinct().forEach { number ->
             store.setChapterState(seriesId, number, ChapterState.QUEUED)
@@ -41,7 +43,7 @@ object Downloads {
             val request = OneTimeWorkRequestBuilder<DownloadChapterWorker>()
                 .setConstraints(
                     Constraints.Builder()
-                        .setRequiredNetworkType(NetworkType.CONNECTED)
+                        .setRequiredNetworkType(networkType)
                         .build(),
                 )
                 .setInputData(

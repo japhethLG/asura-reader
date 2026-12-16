@@ -27,12 +27,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -80,7 +81,7 @@ fun LibraryScreen(
     onOpenSeries: (Long) -> Unit,
     onResumeChapter: (Long, Double) -> Unit = { id, _ -> onOpenSeries(id) },
     onBrowse: () -> Unit,
-    onCheckUpdates: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     hasUpdate: Boolean = false,
 ) {
     val viewModel: LibraryViewModel = appViewModel { LibraryViewModel() }
@@ -107,11 +108,11 @@ fun LibraryScreen(
                     Icon(Icons.Default.Refresh, contentDescription = "Check for new chapters", tint = Color.White)
                 }
             }
-            IconButton(onClick = onCheckUpdates) {
+            IconButton(onClick = onOpenSettings) {
                 Icon(
-                    imageVector = Icons.Default.SystemUpdate,
-                    contentDescription = "Check for updates",
-                    tint = if (hasUpdate) app.asura.reader.ui.theme.AsuraGold else Color.White.copy(alpha = 0.88f),
+                    imageVector = Icons.Default.Settings,
+                    contentDescription = "Settings",
+                    tint = if (hasUpdate) app.asura.reader.ui.theme.AsuraGold else Color.White.copy(alpha = 0.92f),
                 )
             }
         },
@@ -407,26 +408,36 @@ private fun LibraryCard(item: LibraryItem, onClick: () -> Unit) {
                 )
             }
 
-            if (item.downloadedChapters > 0) {
+            if (item.downloadedChapters > 0 || item.series.autoDownload) {
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.DownloadDone,
-                        contentDescription = null,
-                        tint = AsuraAccent,
-                        modifier = Modifier.size(12.dp),
-                    )
-                    Text(
-                        text = "${item.downloadedChapters}",
-                        color = Color.White,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    if (item.downloadedChapters > 0) {
+                        Icon(
+                            imageVector = Icons.Default.DownloadDone,
+                            contentDescription = null,
+                            tint = AsuraAccent,
+                            modifier = Modifier.size(12.dp),
+                        )
+                        Text(
+                            text = "${item.downloadedChapters}",
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    if (item.series.autoDownload) {
+                        Icon(
+                            imageVector = Icons.Default.Autorenew,
+                            contentDescription = "Auto-download enabled",
+                            tint = app.asura.reader.ui.theme.AsuraGold,
+                            modifier = Modifier.size(12.dp),
+                        )
+                    }
                 }
             }
         }

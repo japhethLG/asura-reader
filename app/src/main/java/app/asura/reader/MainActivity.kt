@@ -1,6 +1,7 @@
 package app.asura.reader
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
@@ -13,14 +14,17 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import app.asura.reader.data.update.UpdatePrefs
+import app.asura.reader.data.work.AppNotifications
 import app.asura.reader.ui.AppNav
+import app.asura.reader.ui.DeepLink
+import app.asura.reader.ui.DeepLinkBus
 import app.asura.reader.ui.reader.ReaderKeyHandler
 import app.asura.reader.ui.theme.AsuraTheme
 
 class MainActivity : ComponentActivity() {
 
     private val requestNotifications =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* banner still works if denied */ }
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* banner/settings handle denied state */ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -29,11 +33,33 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         askNotificationPermissionOnce()
+        handleIntent(intent)
         setContent {
             AsuraTheme {
                 AppNav()
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        if (intent == null) return
+        val seriesId = intent.getLongExtra(AppNotifications.EXTRA_SERIES_ID, -1L)
+        if (seriesId <= 0L) return
+        val chapter = if (intent.hasExtra(AppNotifications.EXTRA_CHAPTER_NUMBER)) {
+            intent.getDoubleExtra(AppNotifications.EXTRA_CHAPTER_NUMBER, Double.NaN)
+                .takeIf { !it.isNaN() }
+        } else {
+            null
+        }
+        intent.removeExtra(AppNotifications.EXTRA_SERIES_ID)
+        intent.removeExtra(AppNotifications.EXTRA_CHAPTER_NUMBER)
+        DeepLinkBus.emit(DeepLink(seriesId = seriesId, chapterNumber = chapter))
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
@@ -45,9 +71,9 @@ class MainActivity : ComponentActivity() {
         return super.onKeyDown(keyCode, event)
     }
 
-    /** Ask for notification permission once on Android 13+ so background update checks can notify. */
+    /** Ask for notification permission once on Android 13+ so chapter/download/update alerts work. */
     private fun askNotificationPermissionOnce() {
-        if (BuildConfig.DEBUG || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         val prefs = UpdatePrefs(this)
         if (prefs.notificationsAsked) return
         prefs.notificationsAsked = true

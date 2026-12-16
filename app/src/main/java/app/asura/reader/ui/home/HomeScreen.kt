@@ -29,8 +29,8 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Whatshot
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -102,8 +102,8 @@ fun HomeScreen(
     onOpenChapter: (Long, Double) -> Unit,
     onSearch: () -> Unit,
     onBrowsePopular: () -> Unit,
-    onCheckUpdates: () -> Unit,
-    hasUpdate: Boolean,
+    onOpenSettings: () -> Unit = {},
+    hasUpdate: Boolean = false,
 ) {
     val viewModel: HomeViewModel = appViewModel { HomeViewModel() }
     val readBySlug by viewModel.readChaptersBySlug.collectAsStateWithLifecycle()
@@ -136,11 +136,11 @@ fun HomeScreen(
             IconButton(onClick = onSearch) {
                 Icon(Icons.Default.Search, contentDescription = "Search catalog", tint = Color.White)
             }
-            IconButton(onClick = onCheckUpdates) {
+            IconButton(onClick = onOpenSettings) {
                 Icon(
-                    imageVector = Icons.Default.SystemUpdate,
-                    contentDescription = "Check for updates",
-                    tint = if (hasUpdate) AsuraGold else Color.White.copy(alpha = 0.88f),
+                    imageVector = Icons.Default.Settings,
+                    contentDescription = "Settings",
+                    tint = if (hasUpdate) AsuraGold else Color.White.copy(alpha = 0.92f),
                 )
             }
         },

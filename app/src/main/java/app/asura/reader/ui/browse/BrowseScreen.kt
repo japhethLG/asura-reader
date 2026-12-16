@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -105,6 +106,7 @@ fun BrowseScreen(
     preset: BrowsePreset? = null,
     onConsumePreset: () -> Unit = {},
     onOpen: (String) -> Unit,
+    onOpenSettings: () -> Unit = {},
 ) {
     val viewModel: BrowseViewModel = appViewModel { BrowseViewModel() }
     val gridState = rememberLazyGridState()
@@ -147,6 +149,11 @@ fun BrowseScreen(
         title = "Browse",
         purpleHeader = true,
         showLogo = true,
+        actions = {
+            IconButton(onClick = onOpenSettings) {
+                Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Color.White)
+            }
+        },
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             Column(modifier = Modifier.fillMaxSize()) {

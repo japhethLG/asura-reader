@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.asura.reader.data.Graph
 import app.asura.reader.data.local.LibraryItem
+import app.asura.reader.data.work.ChapterChecker
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
@@ -94,11 +95,14 @@ class LibraryViewModel : ViewModel() {
         if (refreshing) return
         viewModelScope.launch {
             refreshing = true
-            val (ok, total) = repo.refreshFollowed()
+            val report = ChapterChecker.runCheck(Graph.app)
             notice = when {
-                total == 0 -> null
-                ok == total -> "Checked $total series for new chapters."
-                else -> "Updated $ok of $total series."
+                report.seriesChecked == 0 -> null
+                report.newChaptersFound > 0 && report.chaptersAutoQueued > 0 ->
+                    "Found ${report.newChaptersFound} new chapter(s); auto-queued ${report.chaptersAutoQueued}."
+                report.newChaptersFound > 0 ->
+                    "Found ${report.newChaptersFound} new chapter(s) across ${report.seriesChecked} series."
+                else -> "Checked ${report.seriesChecked} series — all caught up."
             }
             refreshing = false
         }

@@ -35,6 +35,7 @@ data class SeriesRow(
     val popularityRank: Int = 0,
     val bookmarkCount: Long = 0L,
     val banner: String = "",
+    val autoDownload: Boolean = false,
 )
 
 data class ChapterRow(
@@ -152,6 +153,7 @@ class LibraryStore(context: Context) {
             put("popularity_rank", detail.popularityRank)
             put("bookmark_count", detail.bookmarkCount)
             put("banner", detail.banner.ifBlank { existing?.banner ?: "" })
+            put("auto_download", if (existing?.autoDownload == true) 1 else 0)
         }
 
         write.beginTransaction()
@@ -193,6 +195,12 @@ class LibraryStore(context: Context) {
 
     fun setFollowed(id: Long, followed: Boolean) {
         val values = ContentValues().apply { put("followed", if (followed) 1 else 0) }
+        write.update("series", values, "id = ?", arrayOf(id.toString()))
+        bump()
+    }
+
+    fun setAutoDownload(id: Long, enabled: Boolean) {
+        val values = ContentValues().apply { put("auto_download", if (enabled) 1 else 0) }
         write.update("series", values, "id = ?", arrayOf(id.toString()))
         bump()
     }
@@ -536,6 +544,7 @@ class LibraryStore(context: Context) {
         popularityRank = getInt(getColumnIndexOrThrow("popularity_rank")),
         bookmarkCount = getLong(getColumnIndexOrThrow("bookmark_count")),
         banner = getString(getColumnIndexOrThrow("banner")) ?: "",
+        autoDownload = getInt(getColumnIndexOrThrow("auto_download")) != 0,
     )
 
     private fun Cursor.toChapter(): ChapterRow = ChapterRow(

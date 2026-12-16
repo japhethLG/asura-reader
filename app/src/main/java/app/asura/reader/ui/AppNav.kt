@@ -23,6 +23,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,16 +59,35 @@ import app.asura.reader.ui.home.HomeScreen
 import app.asura.reader.ui.library.LibraryScreen
 import app.asura.reader.ui.reader.ReaderScreen
 import app.asura.reader.ui.series.SeriesScreen
+import app.asura.reader.ui.settings.LoginScreen
+import app.asura.reader.ui.settings.SettingsScreen
 import app.asura.reader.ui.theme.AsuraPurple
 import app.asura.reader.ui.theme.AsuraSurface
 import app.asura.reader.ui.theme.AsuraTextSubtle
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+
+data class DeepLink(val seriesId: Long, val chapterNumber: Double? = null)
+
+object DeepLinkBus {
+    val pending = MutableStateFlow<DeepLink?>(null)
+
+    fun emit(link: DeepLink) {
+        pending.value = link
+    }
+
+    fun consume() {
+        pending.value = null
+    }
+}
 
 private object Routes {
     const val HOME = "home"
     const val BROWSE = "browse"
     const val LIBRARY = "library"
     const val DOWNLOADS = "downloads"
+    const val SETTINGS = "settings"
+    const val LOGIN = "login"
     const val SERIES = "series/{seriesId}?slug={slug}"
     const val READER = "reader/{seriesId}/{number}"
 
@@ -100,11 +120,22 @@ fun AppNav() {
 
     val activeDownloads by remember { Graph.repo.activeDownloads() }
         .collectAsState(initial = emptyList())
+    val pendingDeepLink by DeepLinkBus.pending.collectAsState()
 
     var updateOffer by remember { mutableStateOf<ReleaseInfo?>(null) }
     var downloadProgress by remember { mutableStateOf<Float?>(null) }
     var showUpdatesDialog by remember { mutableStateOf(false) }
     var pendingBrowsePreset by remember { mutableStateOf<BrowsePreset?>(null) }
+
+    LaunchedEffect(pendingDeepLink) {
+        val link = pendingDeepLink ?: return@LaunchedEffect
+        DeepLinkBus.consume()
+        if (link.chapterNumber != null) {
+            nav.navigate(Routes.reader(link.seriesId, link.chapterNumber))
+        } else {
+            nav.navigate(Routes.series(link.seriesId))
+        }
+    }
 
     // Check GitHub on every app open (debounced to once a minute inside Updates.check).
     // Debug builds skip automatic checks because a release APK installs beside them.
@@ -202,7 +233,7 @@ fun AppNav() {
                     },
                     onSearch = { openBrowseWith(BrowsePreset(focusSearch = true)) },
                     onBrowsePopular = { openBrowseWith(BrowsePreset(sort = "popular")) },
-                    onCheckUpdates = { showUpdatesDialog = true },
+                    onOpenSettings = { nav.navigate(Routes.SETTINGS) },
                     hasUpdate = updateOffer != null,
                 )
             }
@@ -212,6 +243,7 @@ fun AppNav() {
                     preset = pendingBrowsePreset,
                     onConsumePreset = { pendingBrowsePreset = null },
                     onOpen = { slug -> nav.navigate(Routes.series(0L, slug)) },
+                    onOpenSettings = { nav.navigate(Routes.SETTINGS) },
                 )
             }
 
@@ -220,7 +252,7 @@ fun AppNav() {
                     onOpenSeries = { id -> nav.navigate(Routes.series(id)) },
                     onResumeChapter = { id, number -> nav.navigate(Routes.reader(id, number)) },
                     onBrowse = { nav.switchTab(Routes.BROWSE) },
-                    onCheckUpdates = { showUpdatesDialog = true },
+                    onOpenSettings = { nav.navigate(Routes.SETTINGS) },
                     hasUpdate = updateOffer != null,
                 )
             }
@@ -229,6 +261,23 @@ fun AppNav() {
                 DownloadsScreen(
                     onOpenSeries = { id -> nav.navigate(Routes.series(id)) },
                     onBrowse = { nav.switchTab(Routes.BROWSE) },
+                    onOpenSettings = { nav.navigate(Routes.SETTINGS) },
+                )
+            }
+
+            composable(Routes.SETTINGS) {
+                SettingsScreen(
+                    onBack = { nav.popBackStack() },
+                    onOpenLogin = { nav.navigate(Routes.LOGIN) },
+                    onCheckAppUpdates = { showUpdatesDialog = true },
+                    hasAppUpdate = updateOffer != null,
+                )
+            }
+
+            composable(Routes.LOGIN) {
+                LoginScreen(
+                    onBack = { nav.popBackStack() },
+                    onSignedIn = { nav.popBackStack() },
                 )
             }
 
