@@ -99,6 +99,7 @@ object BackupManager {
                 put("showProgressBar", reader.showProgressBar)
                 put("readingMode", reader.readingMode.name)
                 put("autoScrollSpeed", reader.autoScrollSpeed)
+                put("smartAutoScroll", reader.smartAutoScroll)
                 put("autoNextChapter", reader.autoNextChapter)
                 put("preloadNextChapter", reader.preloadNextChapter)
                 put("brightness", reader.brightness)
@@ -205,6 +206,7 @@ object BackupManager {
                     showProgressBar = o.bool("showProgressBar") ?: cur.showProgressBar,
                     readingMode = ReadingMode.entries.firstOrNull { it.name == o.str("readingMode") } ?: cur.readingMode,
                     autoScrollSpeed = o.dbl("autoScrollSpeed")?.toFloat() ?: cur.autoScrollSpeed,
+                    smartAutoScroll = o.bool("smartAutoScroll") ?: cur.smartAutoScroll,
                     autoNextChapter = o.bool("autoNextChapter") ?: cur.autoNextChapter,
                     preloadNextChapter = o.bool("preloadNextChapter") ?: cur.preloadNextChapter,
                     brightness = o.dbl("brightness")?.toFloat() ?: cur.brightness,

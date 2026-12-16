@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Pause
@@ -66,8 +67,10 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import app.asura.reader.BuildConfig
 import app.asura.reader.data.local.ColorFilterMode
+import app.asura.reader.data.reader.ScrollPaceZone
 import app.asura.reader.data.remote.chapterKey
 import app.asura.reader.ui.theme.AsuraAccent
+import app.asura.reader.ui.theme.AsuraGold
 import app.asura.reader.ui.theme.AsuraOutline
 import app.asura.reader.ui.theme.AsuraPurple
 import app.asura.reader.ui.theme.AsuraSurface
@@ -226,7 +229,11 @@ private fun PanelActionRow(
 fun AutoScrollControlsBar(
     paused: Boolean,
     speed: Float,
+    smart: Boolean = true,
+    held: Boolean = false,
+    paceZone: ScrollPaceZone? = null,
     onTogglePause: () -> Unit,
+    onToggleSmart: () -> Unit = {},
     onChangeSpeed: (Float) -> Unit,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
@@ -247,6 +254,64 @@ fun AutoScrollControlsBar(
                 tint = AsuraAccent,
                 modifier = Modifier.size(19.dp),
             )
+        }
+        val modeShape = RoundedCornerShape(14.dp)
+        if (smart) {
+            val label = when {
+                held -> ScrollPaceZone.Hold.label
+                paused -> "Smart"
+                paceZone != null -> paceZone.label
+                else -> "Smart"
+            }
+            val tint = when {
+                held -> AsuraGold
+                paceZone == ScrollPaceZone.Read -> AsuraGold
+                paceZone == ScrollPaceZone.Skip || paceZone == ScrollPaceZone.Light -> AsuraAccent
+                else -> Color.White.copy(alpha = 0.85f)
+            }
+            Row(
+                modifier = Modifier
+                    .height(26.dp)
+                    .clip(modeShape)
+                    .background(AsuraPurple.copy(alpha = 0.24f))
+                    .border(1.dp, AsuraPurple.copy(alpha = 0.6f), modeShape)
+                    .clickable(onClick = onToggleSmart)
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Default.AutoAwesome,
+                    contentDescription = "Smart auto-scroll",
+                    tint = tint,
+                    modifier = Modifier.size(12.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = label,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = tint,
+                    maxLines = 1,
+                )
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .height(26.dp)
+                    .clip(modeShape)
+                    .background(AsuraSurfaceHigh)
+                    .clickable(onClick = onToggleSmart)
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Fixed",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = AsuraTextMuted,
+                    maxLines = 1,
+                )
+            }
         }
         IconButton(
             onClick = { onChangeSpeed((speed - 0.25f).coerceAtLeast(0.4f)) },
@@ -306,6 +371,7 @@ fun PagedReaderContent(
     onDoubleTapZoom: (Float) -> Unit,
     onLongPressPage: (Int, File) -> Unit,
     onRetryPage: (Int) -> Unit,
+    suppressLongPress: () -> Boolean = { false },
     endOfChapterSlot: @Composable () -> Unit,
 ) {
     HorizontalPager(
@@ -328,7 +394,7 @@ fun PagedReaderContent(
                 .pointerInput(index, file, reverseLayout) {
                     detectTapGestures(
                         onDoubleTap = { tap -> onDoubleTapZoom(tap.x) },
-                        onLongPress = { if (file != null) onLongPressPage(index, file) },
+                        onLongPress = { if (file != null && !suppressLongPress()) onLongPressPage(index, file) },
                         onTap = { tap ->
                             val xRatio = tap.x / size.width.coerceAtLeast(1)
                             when {

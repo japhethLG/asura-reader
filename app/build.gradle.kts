@@ -31,6 +31,11 @@ android {
         targetSdk = 36
         versionCode = commits
         versionName = "0.$commits"
+
+        // Single-APK GitHub/OTA distribution: omit x86/x86_64 so bundled ML Kit stays lean.
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     signingConfigs {
@@ -76,6 +81,10 @@ android {
 
     packaging {
         resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}")
+        // Compress native .so libs inside the standalone OTA APK (extracted on install).
+        jniLibs {
+            useLegacyPackaging = true
+        }
     }
 }
 
@@ -104,6 +113,7 @@ dependencies {
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-gif:2.7.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.12.0")
+    implementation("com.google.mlkit:text-recognition:16.0.1")
 
     testImplementation("junit:junit:4.13.2")
 }

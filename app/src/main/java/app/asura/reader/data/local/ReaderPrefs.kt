@@ -34,6 +34,7 @@ data class ReaderSettings(
     val showProgressBar: Boolean = true,
     val readingMode: ReadingMode = ReadingMode.Vertical,
     val autoScrollSpeed: Float = 1.0f,
+    val smartAutoScroll: Boolean = true,
     val autoNextChapter: Boolean = false,
     val preloadNextChapter: Boolean = true,
     val brightness: Float = -1f, // -1f = system default, 0.05f..1.0f = custom
@@ -68,6 +69,7 @@ class ReaderPrefs(context: Context) {
             showProgressBar = prefs.getBoolean(KEY_SHOW_PROGRESS_BAR, true),
             readingMode = mode,
             autoScrollSpeed = prefs.getFloat(KEY_AUTO_SCROLL_SPEED, 1.0f).coerceIn(0.4f, 3.0f),
+            smartAutoScroll = prefs.getBoolean(KEY_SMART_AUTO_SCROLL, true),
             autoNextChapter = prefs.getBoolean(KEY_AUTO_NEXT, false),
             preloadNextChapter = prefs.getBoolean(KEY_PRELOAD_NEXT, true),
             brightness = if (rawBrightness < 0f) -1f else rawBrightness.coerceIn(0.05f, 1.0f),
@@ -90,6 +92,7 @@ class ReaderPrefs(context: Context) {
             .putBoolean(KEY_SHOW_PROGRESS_BAR, next.showProgressBar)
             .putString(KEY_READING_MODE, next.readingMode.name)
             .putFloat(KEY_AUTO_SCROLL_SPEED, next.autoScrollSpeed)
+            .putBoolean(KEY_SMART_AUTO_SCROLL, next.smartAutoScroll)
             .putBoolean(KEY_AUTO_NEXT, next.autoNextChapter)
             .putBoolean(KEY_PRELOAD_NEXT, next.preloadNextChapter)
             .putFloat(KEY_BRIGHTNESS, next.brightness)
@@ -109,6 +112,7 @@ class ReaderPrefs(context: Context) {
         private const val KEY_SHOW_PROGRESS_BAR = "show_progress_bar"
         private const val KEY_READING_MODE = "reading_mode"
         private const val KEY_AUTO_SCROLL_SPEED = "auto_scroll_speed"
+        private const val KEY_SMART_AUTO_SCROLL = "smart_auto_scroll"
         private const val KEY_AUTO_NEXT = "auto_next_chapter"
         private const val KEY_PRELOAD_NEXT = "preload_next_chapter"
         private const val KEY_BRIGHTNESS = "brightness"

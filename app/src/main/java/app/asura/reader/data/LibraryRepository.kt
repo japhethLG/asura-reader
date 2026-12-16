@@ -927,6 +927,7 @@ class LibraryRepository(
 
     suspend fun clearOnlineCache() = withContext(Dispatchers.IO) {
         runCatching { File(context.cacheDir, "online").deleteRecursively() }
+        app.asura.reader.data.reader.SmartScrollAnalyzer.clear()
     }
 
     private fun directoryBytes(dir: File): Long {
