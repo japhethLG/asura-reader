@@ -97,9 +97,13 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -313,10 +317,9 @@ fun ReaderScreen(
         }
     }
 
-    // Persist scroll position + auto-hide chrome on scroll + preload next chapter past 65%
+    // Persist scroll position + preload next chapter past 65%
     LaunchedEffect(strips, stripStarts, restored) {
         if (!restored) return@LaunchedEffect
-        var lastPx = currentScrollPx
         snapshotFlow {
             val index = listState.firstVisibleItemIndex
             stripStarts.getOrElse(index) { totalHeightPx } + listState.firstVisibleItemScrollOffset
@@ -324,14 +327,26 @@ fun ReaderScreen(
             .distinctUntilChanged { a, b -> (a / 128) == (b / 128) }
             .collect { px ->
                 viewModel.saveProgress((px / 128) * 128)
-                if (px > lastPx + 240 && chromeVisible && listState.isScrollInProgress) {
-                    chromeVisible = false
-                }
-                lastPx = px
                 if (px.toFloat() / maxScrollPx >= 0.65f) {
                     viewModel.maybePreloadNext()
                 }
             }
+    }
+
+    // Immediately auto-hide reader overlay on any user scroll in the manga panel
+    // (ignores programmatic scrolls such as the bottom progress scrubber or restore).
+    val autoHideOnScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput &&
+                    chromeVisible &&
+                    kotlin.math.abs(available.y) > 4f
+                ) {
+                    chromeVisible = false
+                }
+                return Offset.Zero
+            }
+        }
     }
 
     fun scrollToPixel(px: Int) {
@@ -438,6 +453,7 @@ fun ReaderScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .fillMaxSize()
+                            .nestedScroll(autoHideOnScroll)
                             .graphicsLayer {
                                 scaleX = zoomScale
                                 scaleY = zoomScale
@@ -709,15 +725,15 @@ fun ReaderScreen(
                         }
                     }
 
-                    // Website-matched purple circular Return-to-Top FAB
+                    // Website-matched purple circular Return-to-Top FAB (auto-hides with reader overlay)
                     AnimatedVisibility(
-                        visible = chromeVisible || scrollFraction > 0.08f,
+                        visible = chromeVisible,
                         enter = fadeIn(),
                         exit = fadeOut(),
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .navigationBarsPadding()
-                            .padding(end = 16.dp, bottom = if (chromeVisible) 108.dp else 22.dp),
+                            .padding(end = 16.dp, bottom = 108.dp),
                     ) {
                         SmallFloatingActionButton(
                             onClick = { scrollToPixel(0) },
