@@ -156,6 +156,14 @@ fun TrendingSeriesCard(
                         .padding(5.dp),
                 )
             }
+            if (summary.rating > 0.0) {
+                RatingPill(
+                    rating = summary.rating,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(5.dp),
+                )
+            }
         }
         Spacer(Modifier.height(6.dp))
         Text(

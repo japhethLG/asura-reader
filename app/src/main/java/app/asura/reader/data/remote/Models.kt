@@ -44,6 +44,7 @@ data class LatestSeriesUpdate(
     val type: String,
     val isPinned: Boolean,
     val chapters: List<LatestChapterEntry>,
+    val rating: Double = 0.0,
 )
 
 /** Full homepage payload decoded from the SSR Astro islands on `/`. */

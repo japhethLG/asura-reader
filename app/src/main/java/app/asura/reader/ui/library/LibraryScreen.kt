@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -67,15 +68,18 @@ import app.asura.reader.data.local.ReadingStatus
 import app.asura.reader.data.remote.chapterKey
 import app.asura.reader.ui.common.Cover
 import app.asura.reader.ui.common.EmptyState
+import app.asura.reader.ui.common.RatingPill
 import app.asura.reader.ui.common.ScreenScaffold
 import app.asura.reader.ui.common.TypeBadge
 import app.asura.reader.ui.common.appViewModel
 import app.asura.reader.ui.theme.AsuraAccent
+import app.asura.reader.ui.theme.AsuraGold
 import app.asura.reader.ui.theme.AsuraOutline
 import app.asura.reader.ui.theme.AsuraPurple
 import app.asura.reader.ui.theme.AsuraSurface
 import app.asura.reader.ui.theme.AsuraTextMuted
 import app.asura.reader.ui.theme.AsuraTextSubtle
+import app.asura.reader.util.formatRating
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -344,7 +348,7 @@ private fun ContinueReadingCard(
 ) {
     Row(
         modifier = Modifier
-            .width(236.dp)
+            .width(256.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(AsuraSurface)
             .border(1.dp, AsuraOutline, RoundedCornerShape(10.dp))
@@ -371,13 +375,41 @@ private fun ContinueReadingCard(
             )
             Spacer(Modifier.height(4.dp))
             val pctSuffix = if (item.readPercent in 1..99) " · ${item.readPercent}%" else ""
-            Text(
-                text = item.readChapter?.let { "Ch. ${it.chapterKey()} / ${item.series.chapterCount}$pctSuffix" }
-                    ?: "${item.series.chapterCount} chapters",
-                style = MaterialTheme.typography.labelSmall,
-                color = AsuraAccent,
-                maxLines = 1,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = item.readChapter?.let { "Ch. ${it.chapterKey()} / ${item.series.chapterCount}$pctSuffix" }
+                        ?: "${item.series.chapterCount} chapters",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = AsuraAccent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (item.series.rating > 0.0) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Star,
+                            contentDescription = null,
+                            tint = AsuraGold,
+                            modifier = Modifier.size(11.dp),
+                        )
+                        Text(
+                            text = formatRating(item.series.rating),
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
             if (item.readPercent in 1..100) {
                 Spacer(Modifier.height(5.dp))
                 LinearProgressIndicator(
@@ -468,11 +500,13 @@ private fun LibraryCard(item: LibraryItem, onClick: () -> Unit) {
                 )
             }
 
+            val bottomBadgePad = if (item.readPercent in 1..99) 8.dp else 6.dp
+
             if (item.downloadedChapters > 0 || item.series.autoDownload) {
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(6.dp),
+                        .padding(start = 6.dp, bottom = bottomBadgePad),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -494,11 +528,20 @@ private fun LibraryCard(item: LibraryItem, onClick: () -> Unit) {
                         Icon(
                             imageVector = Icons.Default.Autorenew,
                             contentDescription = "Auto-download enabled",
-                            tint = app.asura.reader.ui.theme.AsuraGold,
+                            tint = AsuraGold,
                             modifier = Modifier.size(12.dp),
                         )
                     }
                 }
+            }
+
+            if (item.series.rating > 0.0) {
+                RatingPill(
+                    rating = item.series.rating,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 6.dp, bottom = bottomBadgePad),
+                )
             }
 
             if (item.readPercent in 1..99) {

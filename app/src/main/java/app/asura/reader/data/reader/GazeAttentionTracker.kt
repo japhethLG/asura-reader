@@ -57,8 +57,10 @@ data class GazeTelemetry(
     val status: GazeAttentionStatus = GazeAttentionStatus.Off,
     val facePresent: Boolean = false,
     val eyesClosed: Boolean = false,
+    val eyesBlinking: Boolean = false,
     val verticalGaze: Float = 0f, // -1 (looking up) .. +1 (looking down), MediaPipe only
     val hasVerticalGaze: Boolean = false,
+    val sampleTimestampMs: Long = 0L,
 )
 
 /** Pure-JVM snapshot of one front-camera frame for deterministic unit testing. */
@@ -285,6 +287,10 @@ class GazeAttentionController(
 
         registerBatteryReceiver()
         if (!prevEnabled || prevEngine != coerced.gazeEngine) {
+            if (prevEngine != coerced.gazeEngine && cameraBound) {
+                // Rebind camera so MediaPipe uses higher iris-tracking resolution than ML Kit.
+                unbindCamera()
+            }
             evaluator.reset(GazeAttentionStatus.Starting)
             lastAnalyzedMs.set(0L)
         } else if (!coerced.gazeDarkRoomFallback && prevDarkFallback && _status.value == GazeAttentionStatus.DarkFallback) {
@@ -387,10 +393,15 @@ class GazeAttentionController(
                     _status.value = GazeAttentionStatus.Unavailable
                     return@addListener
                 }
+                val targetSize = if (activeConfig.gazeEngine == GazeEngine.MediaPipe) {
+                    Size(640, 480)
+                } else {
+                    Size(320, 240)
+                }
                 val selector = ResolutionSelector.Builder()
                     .setResolutionStrategy(
                         ResolutionStrategy(
-                            Size(320, 240),
+                            targetSize,
                             ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
                         ),
                     )
@@ -465,7 +476,13 @@ class GazeAttentionController(
                 .build()
             val result = landmarker.detect(mpImage, options)
             if (!released && wantsActive) {
-                val sample = mediaPipeResultToSample(result, avgLuma, nowMs)
+                val sample = mediaPipeResultToSample(
+                    result = result,
+                    imageWidth = bitmap.width,
+                    imageHeight = bitmap.height,
+                    avgLuma = avgLuma,
+                    nowMs = nowMs,
+                )
                 val next = synchronized(evaluator) { evaluator.onSample(sample, activeConfig) }
                 if (_status.value != next) _status.value = next
                 publishTelemetry(next, sample)
@@ -481,10 +498,13 @@ class GazeAttentionController(
 
     private fun mediaPipeResultToSample(
         result: FaceLandmarkerResult,
+        imageWidth: Int,
+        imageHeight: Int,
         avgLuma: Float,
         nowMs: Long,
     ): GazeFrameSample {
-        if (result.faceLandmarks().isEmpty()) {
+        val landmarks = result.faceLandmarks().firstOrNull()
+        if (landmarks.isNullOrEmpty()) {
             return GazeFrameSample(facePresent = false, avgLuma = avgLuma, nowMs = nowMs)
         }
         val blendshapes = mutableMapOf<String, Float>()
@@ -500,9 +520,29 @@ class GazeAttentionController(
         } else {
             0f to 0f
         }
+        val irisVerticalOffset = if (landmarks.size >= 478 && imageWidth > 0 && imageHeight > 0) {
+            val w = imageWidth.toFloat()
+            val h = imageHeight.toFloat()
+            fun pt(idx: Int): Pair<Float, Float> {
+                val lm = landmarks[idx]
+                return (lm.x() * w) to (lm.y() * h)
+            }
+            EyeHeightPacer.extractIrisVerticalOffset(
+                forehead = pt(10),
+                chin = pt(152),
+                leftOuter = pt(33),
+                leftInner = pt(133),
+                leftIris = pt(468),
+                rightOuter = pt(263),
+                rightInner = pt(362),
+                rightIris = pt(473),
+            )
+        } else {
+            null
+        }
         val (leftOpen, rightOpen) = MediaPipeGazeMath.extractEyeOpenProbabilities(blendshapes)
         val eyeGazeOff = MediaPipeGazeMath.computeEyeGazeOffCenter(blendshapes)
-        val vertGaze = EyeHeightPacer.extractVerticalGaze(blendshapes)
+        val vertGaze = EyeHeightPacer.fuseVerticalGaze(blendshapes, irisVerticalOffset)
         return GazeFrameSample(
             facePresent = true,
             yawDeg = yawDeg,
@@ -511,7 +551,7 @@ class GazeAttentionController(
             rightEyeOpen = rightOpen,
             eyeGazeOffCenter = eyeGazeOff,
             verticalGaze = vertGaze,
-            hasVerticalGaze = blendshapes.isNotEmpty(),
+            hasVerticalGaze = blendshapes.isNotEmpty() || irisVerticalOffset != null,
             avgLuma = avgLuma,
             nowMs = nowMs,
         )
@@ -580,12 +620,17 @@ class GazeAttentionController(
             sample.rightEyeOpen != null &&
             sample.leftEyeOpen < GazeAttentionEvaluator.EYE_CLOSED_THRESHOLD &&
             sample.rightEyeOpen < GazeAttentionEvaluator.EYE_CLOSED_THRESHOLD
+        val eyesBlinking = sample.facePresent &&
+            ((sample.leftEyeOpen != null && sample.leftEyeOpen < BLINK_SUPPRESS_EYE_OPEN) ||
+                (sample.rightEyeOpen != null && sample.rightEyeOpen < BLINK_SUPPRESS_EYE_OPEN))
         _telemetry.value = GazeTelemetry(
             status = status,
             facePresent = sample.facePresent,
             eyesClosed = eyesClosed,
+            eyesBlinking = eyesBlinking,
             verticalGaze = sample.verticalGaze,
             hasVerticalGaze = sample.hasVerticalGaze,
+            sampleTimestampMs = sample.nowMs,
         )
     }
 
@@ -667,6 +712,7 @@ class GazeAttentionController(
     companion object {
         private const val TAG = "GazeAttention"
         private const val MEDIAPIPE_MODEL_ASSET = "face_landmarker.task"
+        private const val BLINK_SUPPRESS_EYE_OPEN = 0.50f
 
         fun hasFrontCamera(context: Context): Boolean {
             val pm = context.packageManager

@@ -74,6 +74,7 @@ import app.asura.reader.ui.common.AsuraSiteLogo
 import app.asura.reader.ui.common.Cover
 import app.asura.reader.ui.common.ErrorState
 import app.asura.reader.ui.common.LoadingState
+import app.asura.reader.ui.common.RatingPill
 import app.asura.reader.ui.common.RatingStars
 import app.asura.reader.ui.common.ScreenScaffold
 import app.asura.reader.ui.common.TrendingSeriesCard
@@ -648,6 +649,14 @@ private fun LatestUpdateRow(
                         .align(Alignment.TopStart)
                         .padding(4.dp),
                 )
+                if (item.rating > 0.0) {
+                    RatingPill(
+                        rating = item.rating,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(4.dp),
+                    )
+                }
                 if (item.isPinned) {
                     Box(
                         modifier = Modifier
@@ -850,13 +859,22 @@ private fun EditorsPickCard(
             .clickable(onClick = onClick)
             .padding(10.dp),
     ) {
-        Text(
-            text = "EDITOR'S PICK",
-            fontSize = 10.sp,
-            fontWeight = FontWeight.ExtraBold,
-            letterSpacing = 1.sp,
-            color = AsuraAccent,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "EDITOR'S PICK",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 1.sp,
+                color = AsuraAccent,
+            )
+            if (item.rating > 0.0) {
+                RatingPill(rating = item.rating)
+            }
+        }
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Cover(

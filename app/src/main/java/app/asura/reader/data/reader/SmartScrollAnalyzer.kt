@@ -81,6 +81,7 @@ data class SmartScrollConfig(
     // Modular hands-free labs (opt-in)
     val eyeHeightPacingEnabled: Boolean = false,
     val eyePacingStrength: EyePacingStrength = EyePacingStrength.Balanced,
+    val eyePacingSensitivity: Float = 1.0f,   // 0.5..2.0 vertical gaze sensitivity
     val gazeMicroRewindEnabled: Boolean = true,
     val sleepDriftEnabled: Boolean = false,
     val sleepDriftSeconds: Int = 20,          // 10..60s sustained doze + still phone before stopping
@@ -105,6 +106,7 @@ data class SmartScrollConfig(
             gazeAngleThresholdDeg = gazeAngleThresholdDeg.coerceIn(15, 40),
             gazeEyeThreshold = gazeEyeThreshold.coerceIn(0.35f, 0.80f),
             gazeLowBatteryPercent = if (gazeLowBatteryPercent <= 0) 0 else gazeLowBatteryPercent.coerceIn(10, 50),
+            eyePacingSensitivity = eyePacingSensitivity.coerceIn(0.5f, 2.0f),
             sleepDriftSeconds = sleepDriftSeconds.coerceIn(10, 60),
         )
     }

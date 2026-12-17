@@ -151,7 +151,17 @@ class LibraryRepository(
 
     // Network -------------------------------------------------------------------------
 
-    suspend fun home(): HomeFeed = withContext(Dispatchers.IO) { api.home() }
+    suspend fun home(): HomeFeed = withContext(Dispatchers.IO) {
+        val feed = api.home()
+        if (feed.latestUpdates.none { it.rating <= 0.0 }) return@withContext feed
+        val localRatings = runCatching { store.ratingsBySlug() }.getOrDefault(emptyMap())
+        if (localRatings.isEmpty()) return@withContext feed
+        feed.copy(
+            latestUpdates = feed.latestUpdates.map { item ->
+                if (item.rating > 0.0) item else item.copy(rating = localRatings[item.slug] ?: 0.0)
+            },
+        )
+    }
 
     suspend fun trending(period: String, limit: Int = 10): List<SeriesSummary> =
         withContext(Dispatchers.IO) { api.trending(period, limit) }

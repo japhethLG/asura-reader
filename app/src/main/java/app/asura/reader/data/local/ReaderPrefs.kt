@@ -10,6 +10,7 @@ import app.asura.reader.data.reader.SmartTransitionPace
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.roundToInt
 
 enum class ReadingWidth(val label: String, val fraction: Float) {
     Full("Full", 1f),
@@ -103,10 +104,12 @@ class ReaderPrefs(context: Context) {
             gazeLowBatteryPercent = prefs.getInt(KEY_GAZE_LOW_BATTERY_PCT, 20),
             eyeHeightPacingEnabled = prefs.getBoolean(KEY_EYE_PACING_ENABLED, false),
             eyePacingStrength = eyeStrength,
+            eyePacingSensitivity = prefs.getFloat(KEY_EYE_PACING_SENSITIVITY, 1.0f),
             gazeMicroRewindEnabled = prefs.getBoolean(KEY_GAZE_MICRO_REWIND, true),
             sleepDriftEnabled = prefs.getBoolean(KEY_SLEEP_DRIFT_ENABLED, false),
             sleepDriftSeconds = prefs.getInt(KEY_SLEEP_DRIFT_SECONDS, 20),
         ).coerced()
+        val autoScrollSpeed = readAndMigrateAutoScrollSpeed()
         val rawBrightness = prefs.getFloat(KEY_BRIGHTNESS, -1f)
         return ReaderSettings(
             width = width,
@@ -117,7 +120,7 @@ class ReaderPrefs(context: Context) {
             dimmer = prefs.getFloat(KEY_DIMMER, 0f).coerceIn(0f, 0.7f),
             showProgressBar = prefs.getBoolean(KEY_SHOW_PROGRESS_BAR, true),
             readingMode = mode,
-            autoScrollSpeed = prefs.getFloat(KEY_AUTO_SCROLL_SPEED, 1.0f).coerceIn(0.4f, 3.0f),
+            autoScrollSpeed = autoScrollSpeed,
             smartAutoScroll = prefs.getBoolean(KEY_SMART_AUTO_SCROLL, true),
             smartScroll = smartScroll,
             autoNextChapter = prefs.getBoolean(KEY_AUTO_NEXT, false),
@@ -128,6 +131,27 @@ class ReaderPrefs(context: Context) {
             cropMargins = prefs.getBoolean(KEY_CROP_MARGINS, false),
             showPercentBadge = prefs.getBoolean(KEY_SHOW_PERCENT_BADGE, true),
         )
+    }
+
+    /**
+     * One-time migration when base webtoon auto-scroll speed increased 2.5x (72 -> 180 dp/s):
+     * rescales any previously customized speed (e.g. old 3.0x -> 1.2x) so existing users keep
+     * their familiar real pace while gaining headroom up to 3.0x.
+     */
+    private fun readAndMigrateAutoScrollSpeed(): Float {
+        if (!prefs.getBoolean(KEY_AUTO_SCROLL_SPEED_SCALE_V2, false)) {
+            val edit = prefs.edit().putBoolean(KEY_AUTO_SCROLL_SPEED_SCALE_V2, true)
+            val resolved = if (prefs.contains(KEY_AUTO_SCROLL_SPEED)) {
+                val old = prefs.getFloat(KEY_AUTO_SCROLL_SPEED, 1.0f)
+                val scaled = ((old / 2.5f) * 20f).roundToInt() / 20f
+                scaled.coerceIn(0.4f, 3.0f).also { edit.putFloat(KEY_AUTO_SCROLL_SPEED, it) }
+            } else {
+                1.0f
+            }
+            edit.apply()
+            return resolved
+        }
+        return prefs.getFloat(KEY_AUTO_SCROLL_SPEED, 1.0f).coerceIn(0.4f, 3.0f)
     }
 
     fun update(transform: (ReaderSettings) -> ReaderSettings) {
@@ -167,6 +191,7 @@ class ReaderPrefs(context: Context) {
             .putInt(KEY_GAZE_LOW_BATTERY_PCT, sc.gazeLowBatteryPercent)
             .putBoolean(KEY_EYE_PACING_ENABLED, sc.eyeHeightPacingEnabled)
             .putString(KEY_EYE_PACING_STRENGTH, sc.eyePacingStrength.name)
+            .putFloat(KEY_EYE_PACING_SENSITIVITY, sc.eyePacingSensitivity)
             .putBoolean(KEY_GAZE_MICRO_REWIND, sc.gazeMicroRewindEnabled)
             .putBoolean(KEY_SLEEP_DRIFT_ENABLED, sc.sleepDriftEnabled)
             .putInt(KEY_SLEEP_DRIFT_SECONDS, sc.sleepDriftSeconds)
@@ -190,6 +215,7 @@ class ReaderPrefs(context: Context) {
         private const val KEY_SHOW_PROGRESS_BAR = "show_progress_bar"
         private const val KEY_READING_MODE = "reading_mode"
         private const val KEY_AUTO_SCROLL_SPEED = "auto_scroll_speed"
+        private const val KEY_AUTO_SCROLL_SPEED_SCALE_V2 = "auto_scroll_speed_scale_v2"
         private const val KEY_SMART_AUTO_SCROLL = "smart_auto_scroll"
         private const val KEY_SMART_SKIP_MULT = "smart_skip_mult"
         private const val KEY_SMART_ART_MULT = "smart_art_mult"
@@ -212,6 +238,7 @@ class ReaderPrefs(context: Context) {
         private const val KEY_GAZE_LOW_BATTERY_PCT = "gaze_low_battery_pct"
         private const val KEY_EYE_PACING_ENABLED = "eye_pacing_enabled"
         private const val KEY_EYE_PACING_STRENGTH = "eye_pacing_strength"
+        private const val KEY_EYE_PACING_SENSITIVITY = "eye_pacing_sensitivity"
         private const val KEY_GAZE_MICRO_REWIND = "gaze_micro_rewind"
         private const val KEY_SLEEP_DRIFT_ENABLED = "sleep_drift_enabled"
         private const val KEY_SLEEP_DRIFT_SECONDS = "sleep_drift_seconds"

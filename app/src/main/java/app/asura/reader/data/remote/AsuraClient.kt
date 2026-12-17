@@ -1280,7 +1280,14 @@ class AsuraClient(
             val editorsPick = popularProps?.obj("editorsPick")?.let(::parseSummary)
 
             val latestProps = Astro.props(html, "LatestUpdates")
-            val latestUpdates = parseLatestUpdates(latestProps)
+            val ratingBySlug = buildMap {
+                (hero + trending + popularWeekly + listOfNotNull(editorsPick)).forEach { item ->
+                    if (item.rating > 0.0 && item.slug.isNotBlank()) {
+                        put(item.slug, item.rating)
+                    }
+                }
+            }
+            val latestUpdates = parseLatestUpdates(latestProps, ratingBySlug)
 
             return HomeFeed(
                 hero = hero,
@@ -1291,7 +1298,10 @@ class AsuraClient(
             )
         }
 
-        private fun parseLatestUpdates(props: JsonObject?): List<LatestSeriesUpdate> {
+        private fun parseLatestUpdates(
+            props: JsonObject?,
+            ratingBySlug: Map<String, Double> = emptyMap(),
+        ): List<LatestSeriesUpdate> {
             val rawChapters = props?.array("chapters").orEmpty()
             val grouped = LinkedHashMap<String, MutableList<JsonObject>>()
             for (element in rawChapters) {
@@ -1316,6 +1326,10 @@ class AsuraClient(
                         earlyAccessUntil = ch.string("early_access_until").takeIf { it.isNotBlank() },
                     )
                 }
+                val directRating = first.number("comic_rating").takeIf { it > 0.0 }
+                    ?: first.number("rating").takeIf { it > 0.0 }
+                    ?: ratingBySlug[slug]
+                    ?: 0.0
                 LatestSeriesUpdate(
                     slug = slug,
                     title = first.string("comic_name").ifBlank { slug },
@@ -1323,6 +1337,7 @@ class AsuraClient(
                     type = first.string("type").ifBlank { "manhwa" },
                     isPinned = first.bool("is_pinned"),
                     chapters = chapters,
+                    rating = directRating,
                 )
             }
         }

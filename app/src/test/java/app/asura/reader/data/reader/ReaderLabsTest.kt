@@ -37,47 +37,104 @@ class ReaderLabsTest {
 
     @Test
     fun eyeHeightPacerDeadzoneBrakesNearTopAndAcceleratesNearBottom() {
-        // Deadzone returns exact 1.0x
+        // Deadzone (<= 0.035) returns exact 1.0x
         assertEquals(1.0f, EyeHeightPacer.mapSignalToMultiplier(0.0f, EyePacingStrength.Balanced), 0.001f)
-        assertEquals(1.0f, EyeHeightPacer.mapSignalToMultiplier(0.05f, EyePacingStrength.Balanced), 0.001f)
-        assertEquals(1.0f, EyeHeightPacer.mapSignalToMultiplier(-0.07f, EyePacingStrength.Balanced), 0.001f)
+        assertEquals(1.0f, EyeHeightPacer.mapSignalToMultiplier(0.03f, EyePacingStrength.Balanced), 0.001f)
+        assertEquals(1.0f, EyeHeightPacer.mapSignalToMultiplier(-0.03f, EyePacingStrength.Balanced), 0.001f)
 
-        // Looking near top slows down down to minMult
-        val topSlow = EyeHeightPacer.mapSignalToMultiplier(-0.50f, EyePacingStrength.Balanced)
-        assertEquals(EyePacingStrength.Balanced.minMult, topSlow, 0.001f)
+        // Realistic on-screen upper-third glance (-0.09) brakes noticeably without looking off-screen
+        val upperThird = EyeHeightPacer.mapSignalToMultiplier(-0.09f, EyePacingStrength.Balanced)
+        assertTrue("Expected noticeable braking at -0.09, got $upperThird", upperThird < 0.80f && upperThird > 0.55f)
 
-        // Looking near bottom speeds up up to maxMult
-        val bottomFast = EyeHeightPacer.mapSignalToMultiplier(0.50f, EyePacingStrength.Balanced)
-        assertEquals(EyePacingStrength.Balanced.maxMult, bottomFast, 0.001f)
+        // Realistic on-screen lower-third glance (+0.11) accelerates noticeably without looking off-screen
+        val lowerThird = EyeHeightPacer.mapSignalToMultiplier(0.11f, EyePacingStrength.Balanced)
+        assertTrue("Expected noticeable acceleration at +0.11, got $lowerThird", lowerThird > 1.20f && lowerThird < 1.45f)
+
+        // Looking near top edge (-0.14) hits minMult; bottom edge (+0.18) hits maxMult
+        assertEquals(
+            EyePacingStrength.Balanced.minMult,
+            EyeHeightPacer.mapSignalToMultiplier(-0.14f, EyePacingStrength.Balanced),
+            0.001f,
+        )
+        assertEquals(
+            EyePacingStrength.Balanced.maxMult,
+            EyeHeightPacer.mapSignalToMultiplier(0.18f, EyePacingStrength.Balanced),
+            0.001f,
+        )
+
+        // Higher sensitivity amplifies smaller on-screen deflections
+        val normalSens = EyeHeightPacer.mapSignalToMultiplier(0.08f, EyePacingStrength.Balanced, sensitivity = 1.0f)
+        val highSens = EyeHeightPacer.mapSignalToMultiplier(0.08f, EyePacingStrength.Balanced, sensitivity = 1.8f)
+        assertTrue("Expected higher sensitivity to accelerate more: $highSens vs $normalSens", highSens > normalSens + 0.15f)
 
         // Strength presets span wider ranges from Gentle -> Balanced -> Responsive
         assertTrue(
-            EyeHeightPacer.mapSignalToMultiplier(-0.5f, EyePacingStrength.Gentle) >
-                EyeHeightPacer.mapSignalToMultiplier(-0.5f, EyePacingStrength.Responsive),
+            EyeHeightPacer.mapSignalToMultiplier(-0.20f, EyePacingStrength.Gentle) >
+                EyeHeightPacer.mapSignalToMultiplier(-0.20f, EyePacingStrength.Responsive),
         )
         assertTrue(
-            EyeHeightPacer.mapSignalToMultiplier(0.5f, EyePacingStrength.Responsive) >
-                EyeHeightPacer.mapSignalToMultiplier(0.5f, EyePacingStrength.Gentle),
+            EyeHeightPacer.mapSignalToMultiplier(0.20f, EyePacingStrength.Responsive) >
+                EyeHeightPacer.mapSignalToMultiplier(0.20f, EyePacingStrength.Gentle),
         )
     }
 
     @Test
-    fun eyeHeightPacerAdaptsBaselineAndReactsToGlances() {
+    fun eyeHeightPacerAdaptsBaselineAndSustainsIntentionalGlances() {
         val pacer = EyeHeightPacer()
         // First sample establishes user's neutral holding angle -> 1.0x
         assertEquals(1.0f, pacer.onSample(0.20f, EyePacingStrength.Balanced), 0.001f)
-        assertEquals(1.0f, pacer.onSample(0.22f, EyePacingStrength.Balanced), 0.001f)
+        assertEquals(1.0f, pacer.onSample(0.21f, EyePacingStrength.Balanced), 0.001f)
 
-        // Glance toward top of screen (negative relative to 0.20 baseline) -> brakes below 1.0x
+        // Small realistic on-screen glance toward top of screen (-0.12 from baseline) -> brakes smoothly
         var mult = 1.0f
-        repeat(4) { mult = pacer.onSample(-0.25f, EyePacingStrength.Balanced) }
-        assertTrue("Expected braking (< 0.85x), got $mult", mult < 0.85f)
+        repeat(4) { mult = pacer.onSample(0.08f, EyePacingStrength.Balanced) }
+        assertTrue("Expected braking (< 0.70x), got $mult", mult < 0.70f)
 
-        // Reset and glance toward bottom -> accelerates above 1.0x
+        // Sustained gaze near bottom (+0.15 from baseline) for 25 frames (~10s) must NOT get erased by baseline drift
         pacer.reset()
         assertEquals(1.0f, pacer.onSample(0.10f, EyePacingStrength.Balanced), 0.001f)
-        repeat(4) { mult = pacer.onSample(0.55f, EyePacingStrength.Balanced) }
-        assertTrue("Expected acceleration (> 1.15x), got $mult", mult > 1.15f)
+        repeat(25) { mult = pacer.onSample(0.25f, EyePacingStrength.Balanced) }
+        assertTrue("Expected sustained acceleration (> 1.35x) after 25 frames, got $mult", mult > 1.35f)
+    }
+
+    @Test
+    fun eyeHeightPacerIrisGeometryIsRotationInvariantAndFusesWithBlendshapes() {
+        // Upright face: forehead (100, 50), chin (100, 250) -> down axis is (0, +1)
+        // Eyes width = 40px, iris shifted 4px downward -> raw offset +0.10, scaled *3.0 = +0.30
+        val uprightDown = EyeHeightPacer.extractIrisVerticalOffset(
+            forehead = 100f to 50f,
+            chin = 100f to 250f,
+            leftOuter = 60f to 120f,
+            leftInner = 100f to 120f,
+            leftIris = 80f to 124f,
+            rightOuter = 140f to 120f,
+            rightInner = 100f to 120f,
+            rightIris = 120f to 124f,
+        )
+        assertNotNull(uprightDown)
+        assertEquals(0.30f, uprightDown!!, 0.01f)
+
+        // Same face rotated 90 deg clockwise: (x, y) -> (-y, x)
+        fun rot90(p: Pair<Float, Float>): Pair<Float, Float> = -p.second to p.first
+        val rotatedDown = EyeHeightPacer.extractIrisVerticalOffset(
+            forehead = rot90(100f to 50f),
+            chin = rot90(100f to 250f),
+            leftOuter = rot90(60f to 120f),
+            leftInner = rot90(100f to 120f),
+            leftIris = rot90(80f to 124f),
+            rightOuter = rot90(140f to 120f),
+            rightInner = rot90(100f to 120f),
+            rightIris = rot90(120f to 124f),
+        )
+        assertNotNull(rotatedDown)
+        assertEquals(uprightDown, rotatedDown!!, 0.005f)
+
+        // Fusion combines 60% blendshape + 40% iris offset
+        val fused = EyeHeightPacer.fuseVerticalGaze(
+            blendshapes = mapOf("eyeLookDownLeft" to 0.20f, "eyeLookDownRight" to 0.20f),
+            irisVerticalOffset = 0.30f,
+        )
+        assertEquals(0.24f, fused, 0.005f)
     }
 
     @Test

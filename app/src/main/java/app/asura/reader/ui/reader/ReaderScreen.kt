@@ -263,7 +263,8 @@ fun ReaderScreen(
     val pagerState = rememberPagerState(pageCount = { (pages.size + 1).coerceAtLeast(1) })
 
     val density = LocalDensity.current
-    val latestBasePxPerSec by rememberUpdatedState(with(density) { 72.dp.toPx() })
+    // Base speed calibrated at 180 dp/s so 1.0x matches natural webtoon reading pace (0.4x..3.0x spans 72..540 dp/s).
+    val latestBasePxPerSec by rememberUpdatedState(with(density) { 180.dp.toPx() })
     val config = LocalConfiguration.current
     val screenWidthPx = with(density) { config.screenWidthDp.dp.roundToPx() }
     val screenHeightPx = with(density) { config.screenHeightDp.dp.roundToPx() }
@@ -390,23 +391,30 @@ fun ReaderScreen(
     LaunchedEffect(
         gazeTelemetry,
         autoScrolling,
+        autoScrollPaused,
+        showSmartScrollSheet,
         settings.smartScroll.eyeHeightPacingEnabled,
         settings.smartScroll.eyePacingStrength,
+        settings.smartScroll.eyePacingSensitivity,
     ) {
         if (!autoScrolling ||
+            autoScrollPaused ||
+            showSmartScrollSheet ||
             !settings.smartScroll.gazePauseEnabled ||
             !settings.smartScroll.eyeHeightPacingEnabled ||
             !gazeTelemetry.hasVerticalGaze ||
             gazeTelemetry.status != GazeAttentionStatus.Attentive
         ) {
-            if (!autoScrolling || !settings.smartScroll.eyeHeightPacingEnabled) {
+            if (!autoScrolling || autoScrollPaused || showSmartScrollSheet || !settings.smartScroll.eyeHeightPacingEnabled) {
                 eyePacer.reset()
             }
             eyePaceMultiplier = 1.0f
-        } else {
+        } else if (!gazeTelemetry.eyesBlinking) {
+            // Skip mid-blink frames so eyelid droop doesn't spike speed or corrupt neutral baseline.
             eyePaceMultiplier = eyePacer.onSample(
                 rawVerticalGaze = gazeTelemetry.verticalGaze,
                 strength = settings.smartScroll.eyePacingStrength,
+                sensitivity = settings.smartScroll.eyePacingSensitivity,
             )
         }
     }

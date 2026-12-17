@@ -211,7 +211,7 @@ class LibraryStore(context: Context) {
             put("author", detail.author)
             put("artist", detail.artist)
             put("genres", detail.genres.joinToString(GENRE_SEPARATOR))
-            put("rating", detail.rating)
+            put("rating", if (detail.rating > 0.0) detail.rating else existing?.rating ?: 0.0)
             put("chapter_count", detail.chapters.size)
             put("followed", if (followed || existing?.followed == true) 1 else 0)
             put("added_at", existing?.addedAt ?: now)
@@ -504,6 +504,19 @@ class LibraryStore(context: Context) {
                 val slug = cursor.getString(0)
                 val num = cursor.getDouble(1)
                 out.getOrPut(slug) { HashSet() }.add(num)
+            }
+            return out
+        }
+    }
+
+    /** Returns stored positive series ratings keyed by slug so feeds like Latest Updates can display them. */
+    fun ratingsBySlug(): Map<String, Double> {
+        read.query("series", arrayOf("slug", "rating"), "rating > 0", null, null, null, null).use { cursor ->
+            val out = HashMap<String, Double>(cursor.count)
+            while (cursor.moveToNext()) {
+                val slug = cursor.getString(0)
+                val rating = cursor.getDouble(1)
+                if (slug.isNotBlank() && rating > 0.0) out[slug] = rating
             }
             return out
         }

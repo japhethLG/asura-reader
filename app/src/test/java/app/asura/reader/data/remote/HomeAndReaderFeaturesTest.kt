@@ -28,7 +28,7 @@ class HomeAndReaderFeaturesTest {
             <astro-island component-url="/_astro/TrendingSection.abc.js" props="{&quot;title&quot;:[0,&quot;Trending Comics&quot;],&quot;items&quot;:[1,[[0,{&quot;id&quot;:[0,20],&quot;slug&quot;:[0,&quot;trend-comic&quot;],&quot;public_url&quot;:[0,&quot;/comics/trend-comic-a2cee785&quot;],&quot;title&quot;:[0,&quot;Trend Comic&quot;],&quot;cover_url&quot;:[0,&quot;https://cdn/t1.webp&quot;],&quot;rating&quot;:[0,9.7]}]]]}"></astro-island>
             <astro-island component-url="/_astro/TrendingSection.abc.js" props="{&quot;title&quot;:[0,&quot;Trending Novels&quot;],&quot;novelBeta&quot;:[0,true],&quot;items&quot;:[1,[[0,{&quot;id&quot;:[0,99],&quot;title&quot;:[0,&quot;Should Ignore Novel&quot;]}]]]}"></astro-island>
             <astro-island component-url="/_astro/PopularSidebar.abc.js" props="{&quot;items&quot;:[1,[[0,{&quot;id&quot;:[0,30],&quot;slug&quot;:[0,&quot;pop-one&quot;],&quot;public_url&quot;:[0,&quot;/comics/pop-one-a2cee785&quot;],&quot;title&quot;:[0,&quot;Pop One&quot;],&quot;cover_url&quot;:[0,&quot;https://cdn/p1.webp&quot;],&quot;rating&quot;:[0,9.8]}]]],&quot;editorsPick&quot;:[0,{&quot;id&quot;:[0,40],&quot;slug&quot;:[0,&quot;pick&quot;],&quot;public_url&quot;:[0,&quot;/comics/pick-a2cee785&quot;],&quot;title&quot;:[0,&quot;Editor Pick&quot;],&quot;cover_url&quot;:[0,&quot;https://cdn/e1.webp&quot;]}]}"></astro-island>
-            <astro-island component-url="/_astro/LatestUpdates.abc.js" props="{&quot;chapters&quot;:[1,[[0,{&quot;id&quot;:[0,1],&quot;number&quot;:[0,12],&quot;comic_name&quot;:[0,&quot;Alpha&quot;],&quot;comic_public_url&quot;:[0,&quot;/comics/alpha-a2cee785&quot;],&quot;comic_cover&quot;:[0,&quot;https://cdn/a.webp&quot;],&quot;type&quot;:[0,&quot;manhwa&quot;],&quot;is_pinned&quot;:[0,true],&quot;is_premium&quot;:[0,true],&quot;time_ago&quot;:[0,&quot;1h ago&quot;]}],[0,{&quot;id&quot;:[0,2],&quot;number&quot;:[0,11],&quot;comic_name&quot;:[0,&quot;Alpha&quot;],&quot;comic_public_url&quot;:[0,&quot;/comics/alpha-a2cee785&quot;],&quot;comic_cover&quot;:[0,&quot;https://cdn/a.webp&quot;],&quot;type&quot;:[0,&quot;manhwa&quot;],&quot;is_premium&quot;:[0,false],&quot;time_ago&quot;:[0,&quot;2d ago&quot;]}],[0,{&quot;id&quot;:[0,3],&quot;number&quot;:[0,10],&quot;comic_name&quot;:[0,&quot;Alpha&quot;],&quot;comic_public_url&quot;:[0,&quot;/comics/alpha-a2cee785&quot;],&quot;comic_cover&quot;:[0,&quot;https://cdn/a.webp&quot;]}],[0,{&quot;id&quot;:[0,4],&quot;number&quot;:[0,9],&quot;comic_name&quot;:[0,&quot;Alpha&quot;],&quot;comic_public_url&quot;:[0,&quot;/comics/alpha-a2cee785&quot;],&quot;comic_cover&quot;:[0,&quot;https://cdn/a.webp&quot;]}]]]}"></astro-island>
+            <astro-island component-url="/_astro/LatestUpdates.abc.js" props="{&quot;chapters&quot;:[1,[[0,{&quot;id&quot;:[0,1],&quot;number&quot;:[0,12],&quot;comic_name&quot;:[0,&quot;Alpha&quot;],&quot;comic_public_url&quot;:[0,&quot;/comics/alpha-a2cee785&quot;],&quot;comic_cover&quot;:[0,&quot;https://cdn/a.webp&quot;],&quot;comic_rating&quot;:[0,9.2],&quot;type&quot;:[0,&quot;manhwa&quot;],&quot;is_pinned&quot;:[0,true],&quot;is_premium&quot;:[0,true],&quot;time_ago&quot;:[0,&quot;1h ago&quot;]}],[0,{&quot;id&quot;:[0,2],&quot;number&quot;:[0,11],&quot;comic_name&quot;:[0,&quot;Alpha&quot;],&quot;comic_public_url&quot;:[0,&quot;/comics/alpha-a2cee785&quot;],&quot;comic_cover&quot;:[0,&quot;https://cdn/a.webp&quot;],&quot;type&quot;:[0,&quot;manhwa&quot;],&quot;is_premium&quot;:[0,false],&quot;time_ago&quot;:[0,&quot;2d ago&quot;]}],[0,{&quot;id&quot;:[0,3],&quot;number&quot;:[0,10],&quot;comic_name&quot;:[0,&quot;Alpha&quot;],&quot;comic_public_url&quot;:[0,&quot;/comics/alpha-a2cee785&quot;],&quot;comic_cover&quot;:[0,&quot;https://cdn/a.webp&quot;]}],[0,{&quot;id&quot;:[0,4],&quot;number&quot;:[0,9],&quot;comic_name&quot;:[0,&quot;Alpha&quot;],&quot;comic_public_url&quot;:[0,&quot;/comics/alpha-a2cee785&quot;],&quot;comic_cover&quot;:[0,&quot;https://cdn/a.webp&quot;]}],[0,{&quot;id&quot;:[0,5],&quot;number&quot;:[0,20],&quot;comic_name&quot;:[0,&quot;Trend Comic&quot;],&quot;comic_public_url&quot;:[0,&quot;/comics/trend-comic-a2cee785&quot;],&quot;comic_cover&quot;:[0,&quot;https://cdn/t1.webp&quot;]}]]]}"></astro-island>
         """.trimIndent()
 
         val feed = AsuraClient.parseHomeHtml(html)
@@ -42,14 +42,17 @@ class HomeAndReaderFeaturesTest {
         assertNotNull(feed.editorsPick)
         assertEquals("Editor Pick", feed.editorsPick?.title)
 
-        assertEquals(1, feed.latestUpdates.size)
+        assertEquals(2, feed.latestUpdates.size)
         val alpha = feed.latestUpdates[0]
         assertEquals("alpha-a2cee785", alpha.slug)
+        assertEquals(9.2, alpha.rating, 0.001)
         assertTrue(alpha.isPinned)
         assertEquals(3, alpha.chapters.size) // capped to top 3 per card
         assertEquals(12.0, alpha.chapters[0].number, 0.0)
         assertTrue(alpha.chapters[0].isPremium)
         assertFalse(alpha.chapters[1].isPremium)
+        // Cross-referenced rating from TrendingSection when LatestUpdates omits comic_rating
+        assertEquals(9.7, feed.latestUpdates[1].rating, 0.001)
     }
 
     @Test

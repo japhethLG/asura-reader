@@ -472,7 +472,7 @@ fun SmartScrollSettingsSheet(
                         },
                     )
                     if (config.eyeHeightPacingEnabled) {
-                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
                                 text = "Eye-Pacing Strength",
                                 style = MaterialTheme.typography.labelMedium,
@@ -482,6 +482,17 @@ fun SmartScrollSettingsSheet(
                                 options = EyePacingStrength.entries.map { it to it.label },
                                 selected = config.eyePacingStrength,
                                 onSelect = { s -> onUpdate { it.copy(eyePacingStrength = s) } },
+                            )
+                            LabeledValueSlider(
+                                label = "Eye-height sensitivity",
+                                valueLabel = "${(config.eyePacingSensitivity * 100f).roundToInt()}%",
+                                subtitle = "Higher reacts to smaller up/down eye shifts inside the screen; neutral auto-calibrates on resume",
+                                value = config.eyePacingSensitivity,
+                                range = 0.5f..2.0f,
+                                onChange = { v ->
+                                    val snapped = ((v * 10f).roundToInt() / 10f).coerceIn(0.5f, 2.0f)
+                                    onUpdate { it.copy(eyePacingSensitivity = snapped) }
+                                },
                             )
                         }
                     }
