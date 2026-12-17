@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Login
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -173,6 +174,8 @@ fun AsuraAccountMenuDialog(
     onOpenMessages: () -> Unit,
     onOpenForYou: () -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenFeatureShowcase: () -> Unit = {},
+    hasUnseenFeatures: Boolean = false,
     onOpenSettings: () -> Unit,
     onSignOut: () -> Unit,
 ) {
@@ -444,6 +447,16 @@ fun AsuraAccountMenuDialog(
                         subtitle = if (appSettings.incognitoMode) "History saving is paused" else "Pause saving reading history",
                         onClick = {
                             Graph.appPrefs.update { it.copy(incognitoMode = !it.incognitoMode) }
+                        },
+                    )
+
+                    AccountMenuItemRow(
+                        icon = Icons.Default.AutoAwesome,
+                        title = if (hasUnseenFeatures) "Features & Guide · NEW" else "Features & Guide",
+                        subtitle = "Smart Auto-Scroll, Eye-Pacing, Ambilight & Sync tour",
+                        onClick = {
+                            onDismiss()
+                            onOpenFeatureShowcase()
                         },
                     )
 

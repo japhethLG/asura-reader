@@ -73,6 +73,7 @@ import app.asura.reader.ui.common.AsuraSegmentedTabs
 import app.asura.reader.ui.common.AsuraSiteLogo
 import app.asura.reader.ui.common.Cover
 import app.asura.reader.ui.common.ErrorState
+import app.asura.reader.ui.common.HomeFeatureDiscoveryBanner
 import app.asura.reader.ui.common.LoadingState
 import app.asura.reader.ui.common.RatingPill
 import app.asura.reader.ui.common.RatingStars
@@ -107,6 +108,9 @@ fun HomeScreen(
     onBrowsePopular: () -> Unit,
     onOpenSettings: () -> Unit = {},
     hasUpdate: Boolean = false,
+    showFeatureBanner: Boolean = false,
+    onOpenFeatureShowcase: () -> Unit = {},
+    onDismissFeatureBanner: () -> Unit = {},
 ) {
     val viewModel: HomeViewModel = appViewModel { HomeViewModel() }
     val readBySlug by viewModel.readChaptersBySlug.collectAsStateWithLifecycle()
@@ -175,6 +179,16 @@ fun HomeScreen(
                                 HeroCoverflowCarousel(
                                     items = feed.hero.take(12),
                                     onOpenSeries = onOpenSeries,
+                                )
+                            }
+                        }
+
+                        // Non-blocking What's New / Feature Discovery banner for existing users
+                        if (showFeatureBanner) {
+                            item(key = "feature-discovery-banner") {
+                                HomeFeatureDiscoveryBanner(
+                                    onExplore = onOpenFeatureShowcase,
+                                    onDismiss = onDismissFeatureBanner,
                                 )
                             }
                         }

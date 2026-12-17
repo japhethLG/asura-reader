@@ -183,6 +183,13 @@ class LibraryStore(context: Context) {
         }
     }
 
+    /** Fast existence check used to distinguish brand-new installs from existing upgraders. */
+    fun hasAnyStoredSeries(): Boolean {
+        read.rawQuery("SELECT 1 FROM series LIMIT 1", null).use { cursor ->
+            return cursor.moveToFirst()
+        }
+    }
+
     fun followed(): List<SeriesRow> {
         read.query("series", null, "followed = 1", null, null, null, "title COLLATE NOCASE")
             .use { cursor ->

@@ -62,6 +62,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.PlayArrow
@@ -172,6 +173,7 @@ import app.asura.reader.ui.common.TrendingSeriesCard
 import app.asura.reader.ui.common.appViewModel
 import app.asura.reader.ui.theme.AsuraAccent
 import app.asura.reader.ui.theme.AsuraBg
+import app.asura.reader.ui.theme.AsuraGold
 import app.asura.reader.ui.theme.AsuraHiatus
 import app.asura.reader.ui.theme.AsuraOutline
 import app.asura.reader.ui.theme.AsuraPurple
@@ -1414,7 +1416,73 @@ fun ReaderScreen(
                     )
                 }
 
-                // Floating Auto-Scroll controls pill
+                // Layer 2 contextual micro-tip #1: first-time Reader hint (auto-dismisses or 1-tap dismiss)
+                val showReaderIntroTip = pages.isNotEmpty() &&
+                    !appSettings.seenReaderIntroTip &&
+                    !autoScrolling &&
+                    !chromeVisible &&
+                    sleepDriftRewindPx == null
+                LaunchedEffect(showReaderIntroTip) {
+                    if (showReaderIntroTip) {
+                        kotlinx.coroutines.delay(9_500L)
+                        Graph.appPrefs.update { it.copy(seenReaderIntroTip = true) }
+                    }
+                }
+                LaunchedEffect(autoScrolling) {
+                    if (autoScrolling && !appSettings.seenReaderIntroTip) {
+                        Graph.appPrefs.update { it.copy(seenReaderIntroTip = true) }
+                    }
+                }
+                AnimatedVisibility(
+                    visible = showReaderIntroTip,
+                    enter = fadeIn() + slideInVertically { it },
+                    exit = fadeOut() + slideOutVertically { it },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 18.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(AsuraSurface.copy(alpha = 0.95f))
+                            .border(1.dp, AsuraPurple.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                            .clickable {
+                                Graph.appPrefs.update { it.copy(seenReaderIntroTip = true) }
+                                chromeVisible = true
+                            }
+                            .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AutoAwesome,
+                            contentDescription = null,
+                            tint = AsuraGold,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "Tip: Tap center → Auto-Scroll for text-aware & eye-paced reading · Hold to pause",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        IconButton(
+                            onClick = { Graph.appPrefs.update { it.copy(seenReaderIntroTip = true) } },
+                            modifier = Modifier.size(24.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Dismiss tip",
+                                tint = AsuraTextSubtle,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+                }
+
+                // Floating Auto-Scroll controls pill (+ one-time Tune micro-tip on first Auto-Scroll)
+                val showAutoScrollTuneTip = autoScrolling && !chromeVisible && !appSettings.seenAutoScrollTuneTip
                 AnimatedVisibility(
                     visible = autoScrolling && !chromeVisible,
                     enter = fadeIn() + slideInVertically { it },
@@ -1424,27 +1492,78 @@ fun ReaderScreen(
                         .navigationBarsPadding()
                         .padding(bottom = 16.dp),
                 ) {
-                    AutoScrollControlsBar(
-                        paused = autoScrollPaused,
-                        speed = settings.autoScrollSpeed,
-                        smart = settings.smartAutoScroll,
-                        held = autoScrollHeld,
-                        paceZone = autoScrollZone,
-                        gazeStatus = gazeStatus,
-                        onTogglePause = { autoScrollPaused = !autoScrollPaused },
-                        onToggleSmart = {
-                            viewModel.updateSettings { it.copy(smartAutoScroll = !it.smartAutoScroll) }
-                        },
-                        onOpenSmartSettings = { showSmartScrollSheet = true },
-                        onChangeSpeed = { sp -> viewModel.updateSettings { it.copy(autoScrollSpeed = sp) } },
-                        onStop = {
-                            autoScrolling = false
-                            autoScrollPaused = false
-                            autoScrollHeld = false
-                            autoScrollZone = null
-                            subPixelOffset = 0f
-                        },
-                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (showAutoScrollTuneTip) {
+                            Row(
+                                modifier = Modifier
+                                    .padding(horizontal = 18.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(AsuraSurface.copy(alpha = 0.95f))
+                                    .border(1.dp, AsuraGold.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        Graph.appPrefs.update { it.copy(seenAutoScrollTuneTip = true) }
+                                        showSmartScrollSheet = true
+                                    }
+                                    .padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Tune,
+                                    contentDescription = null,
+                                    tint = AsuraGold,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = "Tap Tune for Focus Zone, Gaze Pause & Eye-Height Pacing",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                )
+                                IconButton(
+                                    onClick = { Graph.appPrefs.update { it.copy(seenAutoScrollTuneTip = true) } },
+                                    modifier = Modifier.size(22.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Dismiss tune tip",
+                                        tint = AsuraTextSubtle,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                }
+                            }
+                        }
+                        AutoScrollControlsBar(
+                            paused = autoScrollPaused,
+                            speed = settings.autoScrollSpeed,
+                            smart = settings.smartAutoScroll,
+                            held = autoScrollHeld,
+                            paceZone = autoScrollZone,
+                            gazeStatus = gazeStatus,
+                            highlightTune = showAutoScrollTuneTip,
+                            onTogglePause = { autoScrollPaused = !autoScrollPaused },
+                            onToggleSmart = {
+                                viewModel.updateSettings { it.copy(smartAutoScroll = !it.smartAutoScroll) }
+                            },
+                            onOpenSmartSettings = {
+                                if (!appSettings.seenAutoScrollTuneTip) {
+                                    Graph.appPrefs.update { it.copy(seenAutoScrollTuneTip = true) }
+                                }
+                                showSmartScrollSheet = true
+                            },
+                            onChangeSpeed = { sp -> viewModel.updateSettings { it.copy(autoScrollSpeed = sp) } },
+                            onStop = {
+                                autoScrolling = false
+                                autoScrollPaused = false
+                                autoScrollHeld = false
+                                autoScrollZone = null
+                                subPixelOffset = 0f
+                            },
+                        )
+                    }
                 }
 
                 // Sleep-Drift Protection rewind banner (shown if you dozed off while reading)

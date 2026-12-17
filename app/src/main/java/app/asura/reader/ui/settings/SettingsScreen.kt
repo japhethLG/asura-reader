@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.CheckCircle
@@ -87,7 +88,9 @@ import app.asura.reader.data.work.DailyTokenClaimer
 import app.asura.reader.data.work.DailyTokenPolicy
 import app.asura.reader.data.work.DailyTokenTrigger
 import app.asura.reader.ui.common.AsuraSegmentedTabs
+import app.asura.reader.ui.common.FeatureShowcasePolicy
 import app.asura.reader.ui.common.ScreenScaffold
+import app.asura.reader.ui.common.ShowcaseTab
 import app.asura.reader.ui.theme.AsuraAccent
 import app.asura.reader.ui.theme.AsuraCompleted
 import app.asura.reader.ui.theme.AsuraGold
@@ -114,6 +117,7 @@ fun SettingsScreen(
     onOpenProfile: (String) -> Unit = {},
     onCheckAppUpdates: () -> Unit,
     hasAppUpdate: Boolean,
+    onOpenFeatureShowcase: (ShowcaseTab) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -225,6 +229,90 @@ fun SettingsScreen(
                 contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
+                // 0. Feature Guide & Interactive Tour hub
+                item(key = "feature-guide") {
+                    val (activeFeat, totalFeat) = FeatureShowcasePolicy.activeFeatureCount(
+                        reader = readerSettings,
+                        app = appSettings,
+                        signedIn = session != null,
+                    )
+                    val hasNew = FeatureShowcasePolicy.hasUnseenFeatures(appSettings.lastSeenShowcaseVersion)
+                    SettingsCard(title = "Feature Guide & Tour") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(AsuraPurple.copy(alpha = 0.2f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = AsuraGold,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "$activeFeat of $totalFeat power features active",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                    )
+                                    if (hasNew) {
+                                        Text(
+                                            text = "NEW",
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = AsuraGold,
+                                            modifier = Modifier
+                                                .background(AsuraGold.copy(alpha = 0.16f), RoundedCornerShape(4.dp))
+                                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "Smart Auto-Scroll, Eye-Height Pacing, Panel Ambilight, Auto-Downloads & Sync",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AsuraTextSubtle,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(
+                                onClick = { onOpenFeatureShowcase(ShowcaseTab.Tour) },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(8.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = AsuraPurple),
+                                contentPadding = PaddingValues(vertical = 8.dp),
+                            ) {
+                                Text("Interactive Tour", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            OutlinedButton(
+                                onClick = { onOpenFeatureShowcase(ShowcaseTab.Guide) },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(vertical = 8.dp),
+                            ) {
+                                Text("All Features", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+
                 // 1. Account Section
                 item(key = "account") {
                     SettingsCard(title = "Asura Account") {

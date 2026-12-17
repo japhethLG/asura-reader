@@ -258,4 +258,43 @@ class ReaderLabsTest {
         val botR = (bottomFocus ushr 16) and 0xFF
         assertTrue("Expected red-dominant bottom focus, got r=$botR b=$botB", botR > botB + 100)
     }
+
+    // --- 4. Feature Showcase Policy (New Users vs. Existing Upgraders) ---
+
+    @Test
+    fun featureShowcasePolicyDistinguishesNewUsersFromUpgraders() {
+        val cur = app.asura.reader.ui.common.FeatureShowcasePolicy.CURRENT_VERSION
+
+        // Brand-new install (no local data, never seen showcase) -> auto-open tour, no redundant Home banner
+        assertTrue(app.asura.reader.ui.common.FeatureShowcasePolicy.shouldAutoOpenTour(0, hasExistingUserData = false))
+        assertTrue(!app.asura.reader.ui.common.FeatureShowcasePolicy.shouldShowHomeBanner(0, 0, hasExistingUserData = false))
+
+        // Existing user upgrading (has local data, never seen showcase) -> NO startup popup, YES Home banner
+        assertTrue(!app.asura.reader.ui.common.FeatureShowcasePolicy.shouldAutoOpenTour(0, hasExistingUserData = true))
+        assertTrue(app.asura.reader.ui.common.FeatureShowcasePolicy.shouldShowHomeBanner(0, 0, hasExistingUserData = true))
+        assertTrue(app.asura.reader.ui.common.FeatureShowcasePolicy.hasUnseenFeatures(0))
+
+        // Dismissing Home banner hides it without marking full tour seen (NEW badge stays in Settings)
+        assertTrue(!app.asura.reader.ui.common.FeatureShowcasePolicy.shouldShowHomeBanner(0, cur, hasExistingUserData = true))
+        assertTrue(app.asura.reader.ui.common.FeatureShowcasePolicy.hasUnseenFeatures(0))
+
+        // Viewing showcase clears both banner and NEW badge
+        assertTrue(!app.asura.reader.ui.common.FeatureShowcasePolicy.shouldShowHomeBanner(cur, 0, hasExistingUserData = true))
+        assertTrue(!app.asura.reader.ui.common.FeatureShowcasePolicy.hasUnseenFeatures(cur))
+
+        // Active feature count reflects live settings
+        val (baseActive, total) = app.asura.reader.ui.common.FeatureShowcasePolicy.activeFeatureCount(
+            reader = app.asura.reader.data.local.ReaderSettings(
+                smartAutoScroll = true,
+                panelAmbilight = AmbilightIntensity.Medium,
+            ),
+            app = app.asura.reader.data.local.AppSettings(
+                checkNewChapters = true,
+                autoDownloadEnabled = true,
+            ),
+            signedIn = true,
+        )
+        assertEquals(8, total)
+        assertEquals(4, baseActive)
+    }
 }

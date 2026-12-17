@@ -33,6 +33,10 @@ data class AppSettings(
     val notifySocialAlerts: Boolean = true,
     val lastNotifiedUnreadDms: Int = 0,
     val lastNotifiedFriendReqs: Int = 0,
+    val lastSeenShowcaseVersion: Int = 0,
+    val dismissedShowcaseBannerVersion: Int = 0,
+    val seenReaderIntroTip: Boolean = false,
+    val seenAutoScrollTuneTip: Boolean = false,
 )
 
 class AppPrefs(context: Context) {
@@ -71,6 +75,10 @@ class AppPrefs(context: Context) {
         notifySocialAlerts = prefs.getBoolean(KEY_NOTIFY_SOCIAL, true),
         lastNotifiedUnreadDms = prefs.getInt(KEY_LAST_DMS, 0),
         lastNotifiedFriendReqs = prefs.getInt(KEY_LAST_FRIEND_REQS, 0),
+        lastSeenShowcaseVersion = prefs.getInt(KEY_LAST_SEEN_SHOWCASE, 0),
+        dismissedShowcaseBannerVersion = prefs.getInt(KEY_DISMISSED_SHOWCASE_BANNER, 0),
+        seenReaderIntroTip = prefs.getBoolean(KEY_SEEN_READER_INTRO_TIP, false),
+        seenAutoScrollTuneTip = prefs.getBoolean(KEY_SEEN_AUTOSCROLL_TUNE_TIP, false),
     )
 
     fun update(transform: (AppSettings) -> AppSettings) {
@@ -104,6 +112,10 @@ class AppPrefs(context: Context) {
             .putBoolean(KEY_NOTIFY_SOCIAL, next.notifySocialAlerts)
             .putInt(KEY_LAST_DMS, next.lastNotifiedUnreadDms)
             .putInt(KEY_LAST_FRIEND_REQS, next.lastNotifiedFriendReqs)
+            .putInt(KEY_LAST_SEEN_SHOWCASE, next.lastSeenShowcaseVersion)
+            .putInt(KEY_DISMISSED_SHOWCASE_BANNER, next.dismissedShowcaseBannerVersion)
+            .putBoolean(KEY_SEEN_READER_INTRO_TIP, next.seenReaderIntroTip)
+            .putBoolean(KEY_SEEN_AUTOSCROLL_TUNE_TIP, next.seenAutoScrollTuneTip)
             .apply()
     }
 
@@ -139,5 +151,9 @@ class AppPrefs(context: Context) {
         private const val KEY_NOTIFY_SOCIAL = "notify_social_alerts"
         private const val KEY_LAST_DMS = "last_notified_unread_dms"
         private const val KEY_LAST_FRIEND_REQS = "last_notified_friend_reqs"
+        private const val KEY_LAST_SEEN_SHOWCASE = "last_seen_showcase_version"
+        private const val KEY_DISMISSED_SHOWCASE_BANNER = "dismissed_showcase_banner_version"
+        private const val KEY_SEEN_READER_INTRO_TIP = "seen_reader_intro_tip"
+        private const val KEY_SEEN_AUTOSCROLL_TUNE_TIP = "seen_autoscroll_tune_tip"
     }
 }

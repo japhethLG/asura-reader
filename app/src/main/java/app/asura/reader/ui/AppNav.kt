@@ -62,6 +62,9 @@ import app.asura.reader.ui.account.NotificationsScreen
 import app.asura.reader.ui.account.ProfileScreen
 import app.asura.reader.ui.browse.BrowsePreset
 import app.asura.reader.ui.browse.BrowseScreen
+import app.asura.reader.ui.common.FeatureShowcaseDialog
+import app.asura.reader.ui.common.FeatureShowcasePolicy
+import app.asura.reader.ui.common.ShowcaseTab
 import app.asura.reader.ui.common.UpdateBanner
 import app.asura.reader.ui.common.UpdatesDialog
 import app.asura.reader.ui.downloads.DownloadsScreen
@@ -159,6 +162,8 @@ fun AppNav() {
     val activeDownloads by remember { Graph.repo.activeDownloads() }
         .collectAsState(initial = emptyList())
     val pendingDeepLink by DeepLinkBus.pending.collectAsState()
+    val appSettings by Graph.appPrefs.settings.collectAsState()
+    val accountSession by Graph.accountPrefs.session.collectAsState()
 
     var updateOffer by remember { mutableStateOf<ReleaseInfo?>(null) }
     val updateDownloadState by Updates.downloadState.collectAsState()
@@ -169,8 +174,26 @@ fun AppNav() {
     var autoLaunchedCode by remember { mutableStateOf(0) }
     var showUpdatesDialog by remember { mutableStateOf(false) }
     var showAccountMenu by remember { mutableStateOf(false) }
+    var showcaseTab by remember { mutableStateOf<ShowcaseTab?>(null) }
+    var hasExistingUserData by remember { mutableStateOf<Boolean?>(null) }
+    var autoTourEvaluated by remember { mutableStateOf(false) }
     var pendingBrowsePreset by remember { mutableStateOf<BrowsePreset?>(null) }
     val appSnackbarHost = remember { androidx.compose.material3.SnackbarHostState() }
+
+    // Detect brand-new install vs. existing upgrader once at startup:
+    // new users see the interactive tour automatically; existing users get a non-blocking Home banner.
+    LaunchedEffect(Unit) {
+        val existing = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            Graph.store.hasAnyStoredSeries() || accountSession != null
+        }
+        hasExistingUserData = existing
+        if (!autoTourEvaluated) {
+            autoTourEvaluated = true
+            if (FeatureShowcasePolicy.shouldAutoOpenTour(appSettings.lastSeenShowcaseVersion, existing)) {
+                showcaseTab = ShowcaseTab.Tour
+            }
+        }
+    }
 
     LaunchedEffect(updateDownloadState) {
         when (val st = updateDownloadState) {
@@ -324,6 +347,13 @@ fun AppNav() {
             modifier = Modifier.padding(padding),
         ) {
             composable(Routes.HOME) {
+                val showFeatureBanner = hasExistingUserData?.let { existing ->
+                    FeatureShowcasePolicy.shouldShowHomeBanner(
+                        lastSeenVersion = appSettings.lastSeenShowcaseVersion,
+                        dismissedBannerVersion = appSettings.dismissedShowcaseBannerVersion,
+                        hasExistingUserData = existing,
+                    )
+                } == true
                 HomeScreen(
                     onOpenSeries = { slug -> nav.navigate(Routes.series(0L, slug)) },
                     onOpenChapter = { seriesId, number ->
@@ -333,6 +363,13 @@ fun AppNav() {
                     onBrowsePopular = { openBrowseWith(BrowsePreset(sort = "popular")) },
                     onOpenSettings = { showAccountMenu = true },
                     hasUpdate = updateOffer != null,
+                    showFeatureBanner = showFeatureBanner,
+                    onOpenFeatureShowcase = { showcaseTab = ShowcaseTab.Tour },
+                    onDismissFeatureBanner = {
+                        Graph.appPrefs.update {
+                            it.copy(dismissedShowcaseBannerVersion = FeatureShowcasePolicy.CURRENT_VERSION)
+                        }
+                    },
                 )
             }
 
@@ -370,6 +407,7 @@ fun AppNav() {
                     onOpenProfile = { username -> nav.navigate(Routes.profile(username)) },
                     onCheckAppUpdates = { showUpdatesDialog = true },
                     hasAppUpdate = updateOffer != null,
+                    onOpenFeatureShowcase = { tab -> showcaseTab = tab },
                 )
             }
 
@@ -512,6 +550,8 @@ fun AppNav() {
             onOpenMessages = { nav.navigate(Routes.MESSAGES) },
             onOpenForYou = { nav.navigate(Routes.FOR_YOU) },
             onOpenHistory = { nav.navigate(Routes.HISTORY) },
+            onOpenFeatureShowcase = { showcaseTab = ShowcaseTab.Tour },
+            hasUnseenFeatures = FeatureShowcasePolicy.hasUnseenFeatures(appSettings.lastSeenShowcaseVersion),
             onOpenSettings = { nav.navigate(Routes.SETTINGS) },
             onSignOut = {
                 scope.launch {
@@ -520,6 +560,15 @@ fun AppNav() {
                     DailyTokenClaimer.syncSchedule(context)
                 }
             },
+        )
+    }
+
+    showcaseTab?.let { initialTab ->
+        FeatureShowcaseDialog(
+            initialTab = initialTab,
+            onOpenLogin = { nav.navigate(Routes.LOGIN) },
+            onOpenSettings = { nav.navigate(Routes.SETTINGS) },
+            onDismiss = { showcaseTab = null },
         )
     }
 

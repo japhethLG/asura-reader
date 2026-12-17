@@ -242,6 +242,7 @@ fun AutoScrollControlsBar(
     held: Boolean = false,
     paceZone: ScrollPaceZone? = null,
     gazeStatus: GazeAttentionStatus = GazeAttentionStatus.Off,
+    highlightTune: Boolean = false,
     onTogglePause: () -> Unit,
     onToggleSmart: () -> Unit = {},
     onOpenSmartSettings: (() -> Unit)? = null,
@@ -405,16 +406,38 @@ fun AutoScrollControlsBar(
                 Icon(Icons.Default.Add, contentDescription = "Faster", tint = AsuraTextMuted, modifier = Modifier.size(16.dp))
             }
             if (onOpenSmartSettings != null) {
-                IconButton(
-                    onClick = onOpenSmartSettings,
-                    modifier = Modifier.size(28.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Tune,
-                        contentDescription = "Smart scroll settings",
-                        tint = AsuraAccent,
-                        modifier = Modifier.size(16.dp),
-                    )
+                Box(contentAlignment = Alignment.Center) {
+                    IconButton(
+                        onClick = onOpenSmartSettings,
+                        modifier = Modifier
+                            .size(28.dp)
+                            .then(
+                                if (highlightTune) {
+                                    Modifier
+                                        .clip(CircleShape)
+                                        .background(AsuraGold.copy(alpha = 0.2f))
+                                        .border(1.dp, AsuraGold.copy(alpha = 0.8f), CircleShape)
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Tune,
+                            contentDescription = "Smart scroll settings",
+                            tint = if (highlightTune) AsuraGold else AsuraAccent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    if (highlightTune) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(AsuraGold),
+                        )
+                    }
                 }
             }
             Box(
