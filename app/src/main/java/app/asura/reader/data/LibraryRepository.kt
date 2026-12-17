@@ -323,10 +323,21 @@ class LibraryRepository(
         chapterDetailCache.clear()
     }
 
+    /**
+     * Marks a chapter as opened/started in the reader (history + site view tracking) without
+     * marking it 100% finished or deleting its downloaded files while the user is still reading.
+     */
+    suspend fun markChapterOpened(seriesId: Long, number: Double) =
+        withContext(Dispatchers.IO) {
+            if (appPrefs.current.incognitoMode) return@withContext
+            store.markChapterRead(seriesId, number, read = true, completed = false)
+            backgroundScope.launch { registerChapterRead(seriesId, number, markRead = true) }
+        }
+
     suspend fun markChapterRead(seriesId: Long, number: Double, read: Boolean = true) =
         withContext(Dispatchers.IO) {
             if (appPrefs.current.incognitoMode && read) return@withContext
-            store.markChapterRead(seriesId, number, read)
+            store.markChapterRead(seriesId, number, read = read, completed = read)
             if (read) {
                 backgroundScope.launch { registerChapterRead(seriesId, number, markRead = true) }
                 if (appPrefs.current.autoDeleteAfterRead) {
@@ -358,10 +369,22 @@ class LibraryRepository(
                 lastWidgetPercent = percent
                 app.asura.reader.widget.AsuraWidgetProvider.requestUpdate(context)
             }
-            if (percent >= 92 && appPrefs.current.autoDeleteAfterRead) {
+        }
+
+    /**
+     * Flushes final scroll progress when leaving a chapter (on [backgroundScope] so Back
+     * navigation never cancels it), then runs auto-delete only for genuinely finished downloads.
+     */
+    fun onChapterExit(seriesId: Long, number: Double, offsetPx: Int?, percent: Int?) {
+        backgroundScope.launch {
+            if (offsetPx != null && percent != null) {
+                saveReadingProgress(seriesId, number, offsetPx, percent)
+            }
+            if (!appPrefs.current.incognitoMode && appPrefs.current.autoDeleteAfterRead) {
                 cleanupReadDownloads(seriesId)
             }
         }
+    }
 
     suspend fun setReadingStatus(seriesId: Long, status: ReadingStatus) =
         withContext(Dispatchers.IO) {
@@ -1081,20 +1104,41 @@ class LibraryRepository(
         }
     }
 
-    /** Deletes read downloaded chapters for [seriesId], keeping the most recent [keepLast] downloaded chapters. */
-    suspend fun cleanupReadDownloads(seriesId: Long): Int = withContext(Dispatchers.IO) {
+    /**
+     * Deletes finished downloaded chapters for [seriesId] (`readPercent >= FINISHED_READ_PERCENT`),
+     * keeping the most recent [keepLast] downloaded chapters and never removing [excludeChapter].
+     */
+    suspend fun cleanupReadDownloads(seriesId: Long, excludeChapter: Double? = null): Int = withContext(Dispatchers.IO) {
         val keepLast = appPrefs.current.keepLastDownloaded.coerceAtLeast(0)
-        val downloaded = store.downloadedChapters(seriesId).sortedByDescending { it.number }
-        val toKeep = downloaded.take(keepLast).mapTo(HashSet()) { it.number }
+        val downloaded = store.downloadedChapters(seriesId)
+        val victims = selectFinishedDownloadsToDelete(downloaded, keepLast, excludeChapter)
         var removed = 0
-        for (ch in downloaded) {
-            if (ch.isRead && ch.number !in toKeep) {
-                ch.localDir?.let { runCatching { File(it).deleteRecursively() } }
-                store.clearChapter(seriesId, ch.number)
-                removed++
-            }
+        for (ch in victims) {
+            ch.localDir?.let { runCatching { File(it).deleteRecursively() } }
+            store.clearChapter(seriesId, ch.number)
+            removed++
         }
         removed
+    }
+
+    companion object {
+        const val FINISHED_READ_PERCENT = 92
+
+        /** Pure-JVM selector: only finished chapters (`isRead && readPercent >= 92`) outside [keepLast] and [excludeChapter]. */
+        internal fun selectFinishedDownloadsToDelete(
+            downloaded: List<ChapterRow>,
+            keepLast: Int,
+            excludeChapter: Double? = null,
+        ): List<ChapterRow> {
+            val sorted = downloaded.sortedByDescending { it.number }
+            val toKeep = sorted.take(keepLast.coerceAtLeast(0)).mapTo(HashSet()) { it.number }
+            return sorted.filter { ch ->
+                ch.isRead &&
+                    ch.readPercent >= FINISHED_READ_PERCENT &&
+                    ch.number != excludeChapter &&
+                    ch.number !in toKeep
+            }
+        }
     }
 
     suspend fun deleteDownloads(seriesId: Long, numbers: Collection<Double>) = withContext(Dispatchers.IO) {

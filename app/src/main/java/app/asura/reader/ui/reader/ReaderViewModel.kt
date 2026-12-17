@@ -231,8 +231,9 @@ class ReaderViewModel(
         pages = initialSlots
         loading = false
 
-        // Mark this chapter as read as soon as it opens successfully.
-        repo.markChapterRead(seriesId, number, read = true)
+        // Record that this chapter was opened (history + site view tracking) without triggering
+        // auto-delete on the downloaded files while the user is still reading.
+        repo.markChapterOpened(seriesId, number)
 
         // Stream remaining remote panels concurrently (3 workers, prioritized top-down).
         startProgressiveStream(content.pages, initialSlots)
@@ -382,6 +383,10 @@ class ReaderViewModel(
         viewModelScope.launch {
             repo.saveReadingProgress(seriesId, number, offsetPx, percent)
         }
+    }
+
+    fun onReaderExit(offsetPx: Int?, percent: Int?) {
+        repo.onChapterExit(seriesId, number, offsetPx, percent)
     }
 
     /** Best-effort background warm-up of the first 5 panels of the next chapter when reader passes ~70%. */

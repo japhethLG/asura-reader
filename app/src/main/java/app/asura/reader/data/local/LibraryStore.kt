@@ -422,11 +422,14 @@ class LibraryStore(context: Context) {
         bump()
     }
 
-    fun markChapterRead(seriesId: Long, number: Double, read: Boolean = true) {
+    fun markChapterRead(seriesId: Long, number: Double, read: Boolean = true, completed: Boolean = read) {
         val values = ContentValues().apply {
             put("is_read", if (read) 1 else 0)
             if (read) {
                 put("read_at", System.currentTimeMillis())
+                if (completed) {
+                    put("read_percent", 100)
+                }
             } else {
                 putNull("read_at")
                 put("read_percent", 0)

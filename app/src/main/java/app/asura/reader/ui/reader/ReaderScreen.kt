@@ -1008,15 +1008,26 @@ fun ReaderScreen(
         }
     }
 
-    // Flush exact final reading position when leaving the reader
+    // Flush exact final reading position and run auto-delete for finished downloads only on exit
     DisposableEffect(number, restored) {
         onDispose {
-            if (restored && totalHeightPx > screenHeightPx) {
-                val idx = listState.firstVisibleItemIndex
-                val px = (stripStarts.getOrElse(idx) { totalHeightPx } + listState.firstVisibleItemScrollOffset)
-                    .coerceIn(0, totalHeightPx)
-                val pct = ((px.toFloat() / maxScrollPx) * 100f).toInt().coerceIn(0, 100)
-                viewModel.saveProgress(px, pct)
+            if (!restored) {
+                viewModel.onReaderExit(null, null)
+            } else if (latestIsPagedMode) {
+                val pIdx = pagerState.currentPage
+                val curPages = latestPages
+                val pct = if (curPages.isEmpty()) null else ((pIdx + 1) * 100 / curPages.size).coerceIn(0, 100)
+                val approxPx = latestStripStarts.getOrElse(
+                    latestStrips.indexOfFirst { it.pageIndex == pIdx }.coerceAtLeast(0),
+                ) { 0 }
+                viewModel.onReaderExit(if (pct != null) approxPx else null, pct)
+            } else if (latestTotalHeightPx > screenHeightPx) {
+                val px = currentScrollPixelOffset()
+                val curMax = (latestTotalHeightPx - screenHeightPx).coerceAtLeast(1)
+                val pct = ((px.toFloat() / curMax) * 100f).toInt().coerceIn(0, 100)
+                viewModel.onReaderExit(px, pct)
+            } else {
+                viewModel.onReaderExit(null, null)
             }
         }
     }
