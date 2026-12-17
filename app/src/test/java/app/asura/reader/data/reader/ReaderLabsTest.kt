@@ -297,4 +297,25 @@ class ReaderLabsTest {
         assertEquals(8, total)
         assertEquals(4, baseActive)
     }
+
+    @Test
+    fun readerAutoScrollSessionPersistsAcrossChaptersOfSameSeriesOnlyOnce() {
+        app.asura.reader.ui.reader.ReaderAutoScrollSession.clear()
+        assertTrue(!app.asura.reader.ui.reader.ReaderAutoScrollSession.consumeForSeries(42L))
+
+        // Arming for series 42 carries over to the next chapter of series 42 and is consumed once
+        app.asura.reader.ui.reader.ReaderAutoScrollSession.armForNextChapter(42L)
+        assertTrue(app.asura.reader.ui.reader.ReaderAutoScrollSession.consumeForSeries(42L))
+        assertTrue(!app.asura.reader.ui.reader.ReaderAutoScrollSession.consumeForSeries(42L))
+
+        // Arming for series 42 must NOT leak into a different series 99
+        app.asura.reader.ui.reader.ReaderAutoScrollSession.armForNextChapter(42L)
+        assertTrue(!app.asura.reader.ui.reader.ReaderAutoScrollSession.consumeForSeries(99L))
+        assertTrue(!app.asura.reader.ui.reader.ReaderAutoScrollSession.consumeForSeries(42L))
+
+        // Clearing cancels handoff
+        app.asura.reader.ui.reader.ReaderAutoScrollSession.armForNextChapter(42L)
+        app.asura.reader.ui.reader.ReaderAutoScrollSession.clear()
+        assertTrue(!app.asura.reader.ui.reader.ReaderAutoScrollSession.consumeForSeries(42L))
+    }
 }

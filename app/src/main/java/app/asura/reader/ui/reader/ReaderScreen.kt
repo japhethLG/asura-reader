@@ -193,6 +193,28 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/**
+ * Carries an active auto-scroll session seamlessly across chapter transitions within the same series,
+ * while clearing automatically if the user manually stops auto-scroll or exits the reader.
+ */
+object ReaderAutoScrollSession {
+    @Volatile private var resumeSeriesId: Long = -1L
+
+    fun armForNextChapter(seriesId: Long) {
+        if (seriesId > 0L) resumeSeriesId = seriesId
+    }
+
+    fun clear() {
+        resumeSeriesId = -1L
+    }
+
+    fun consumeForSeries(seriesId: Long): Boolean {
+        val match = seriesId > 0L && resumeSeriesId == seriesId
+        resumeSeriesId = -1L
+        return match
+    }
+}
+
 /** One renderable slice: a tile of a page, or a progressive loading/retry placeholder slot. */
 private data class Strip(
     val pageIndex: Int,
@@ -223,7 +245,10 @@ fun ReaderScreen(
     val accountSession by Graph.accountPrefs.session.collectAsStateWithLifecycle()
     val preparing by viewModel.preparing.collectAsStateWithLifecycle()
 
-    var chromeVisible by remember { mutableStateOf(true) }
+    val resumeAutoScroll = remember(seriesId, number) {
+        ReaderAutoScrollSession.consumeForSeries(seriesId)
+    }
+    var chromeVisible by remember(number) { mutableStateOf(!resumeAutoScroll) }
     var restored by remember(number) { mutableStateOf(false) }
     var showResumeToast by remember(number) { mutableStateOf(false) }
     var showChapterPicker by remember { mutableStateOf(false) }
@@ -232,7 +257,8 @@ fun ReaderScreen(
     var showCommentsSheet by remember { mutableStateOf(false) }
     var showReportDialog by remember { mutableStateOf(false) }
     var reportToast by remember { mutableStateOf<String?>(null) }
-    var autoScrolling by remember(number) { mutableStateOf(false) }
+    var autoScrolling by remember(number) { mutableStateOf(resumeAutoScroll) }
+    var autoScrollReachedEnd by remember(number) { mutableStateOf(false) }
     var autoScrollPaused by remember(number) { mutableStateOf(false) }
     var autoScrollHeld by remember(number) { mutableStateOf(false) }
     var gazeAwayState by remember(number) { mutableStateOf(false) }
@@ -240,6 +266,20 @@ fun ReaderScreen(
     var subPixelOffset by remember(number) { mutableFloatStateOf(0f) }
     var panelMenuTarget by remember { mutableStateOf<Pair<Int, File>?>(null) }
     var autoNextCancelled by remember(number) { mutableStateOf(false) }
+
+    fun navigateToChapter(targetNumber: Double) {
+        if (autoScrolling || autoScrollReachedEnd) {
+            ReaderAutoScrollSession.armForNextChapter(seriesId)
+        } else {
+            ReaderAutoScrollSession.clear()
+        }
+        onNavigate(targetNumber)
+    }
+
+    fun exitReader() {
+        ReaderAutoScrollSession.clear()
+        onBack()
+    }
 
     val latestSpeed by rememberUpdatedState(settings.autoScrollSpeed)
     val latestSmart by rememberUpdatedState(settings.smartAutoScroll)
@@ -461,6 +501,8 @@ fun ReaderScreen(
                     ),
                 )
                 autoScrolling = false
+                autoScrollReachedEnd = false
+                ReaderAutoScrollSession.clear()
                 autoScrollPaused = false
                 autoScrollHeld = false
                 autoScrollZone = null
@@ -687,6 +729,24 @@ fun ReaderScreen(
             subPixelOffset = 0f
             return@LaunchedEffect
         }
+        // Wait until the chapter finishes loading & initial layout completes (critical when
+        // auto-scroll persists automatically into the next chapter!).
+        while (autoScrolling) {
+            if (viewModel.locked || viewModel.error != null) {
+                autoScrolling = false
+                chromeVisible = true
+                return@LaunchedEffect
+            }
+            val contentReady = !viewModel.loading &&
+                latestPages.isNotEmpty() &&
+                (isPagedMode || (latestStrips.isNotEmpty() && restored && listState.layoutInfo.totalItemsCount > 1))
+            if (contentReady) break
+            delay(64L)
+        }
+        if (!autoScrolling) return@LaunchedEffect
+        // Let LazyColumn / HorizontalPager settle one frame after loading before reading canScrollForward.
+        withFrameNanos { }
+
         if (isPagedMode) {
             while (autoScrolling) {
                 while (autoScrolling && (autoScrollPaused || autoScrollHeld || gazeAwayState || chromeVisible || showSmartScrollSheet)) {
@@ -701,6 +761,7 @@ fun ReaderScreen(
                 val pageIdx = pagerState.currentPage
                 val curPages = latestPages
                 if (pageIdx >= curPages.size) {
+                    autoScrollReachedEnd = true
                     autoScrolling = false
                     break
                 }
@@ -875,12 +936,14 @@ fun ReaderScreen(
                                 val consumed = scrollBy(wholePx.toFloat())
                                 if (consumed < wholePx - 0.5f && !listState.canScrollForward) {
                                     subPixelOffset = 0f
+                                    autoScrollReachedEnd = true
                                     autoScrolling = false
                                     break
                                 }
                                 subPixelOffset = (total - wholePx).coerceIn(0f, 0.999f)
                             } else if (!listState.canScrollForward) {
                                 subPixelOffset = 0f
+                                autoScrollReachedEnd = true
                                 autoScrolling = false
                                 break
                             } else {
@@ -1136,14 +1199,14 @@ fun ReaderScreen(
                     onRefreshBalance = viewModel::refreshTokenBalance,
                     onRetryAccess = { viewModel.load(bypassCache = true) },
                     onSignIn = onOpenLogin,
-                    onPrevChapter = { viewModel.previous?.let { onNavigate(it.number) } },
-                    onBack = onBack,
+                    onPrevChapter = { viewModel.previous?.let { navigateToChapter(it.number) } },
+                    onBack = ::exitReader,
                 )
             }
 
             viewModel.error != null -> ReaderError(
                 message = viewModel.error ?: "",
-                onBack = onBack,
+                onBack = ::exitReader,
                 onRetry = viewModel::load,
             )
 
@@ -1215,10 +1278,14 @@ fun ReaderScreen(
                                 recommended = viewModel.recommended,
                                 hasComments = viewModel.chapterId > 0L,
                                 autoAdvanceEnabled = settings.autoNextChapter && !autoNextCancelled,
-                                onCancelAutoAdvance = { autoNextCancelled = true },
-                                onPrev = { viewModel.previous?.let { onNavigate(it.number) } },
-                                onNext = { viewModel.next?.let { onNavigate(it.number) } },
-                                onSeries = onBack,
+                                onCancelAutoAdvance = {
+                                    autoNextCancelled = true
+                                    autoScrollReachedEnd = false
+                                    ReaderAutoScrollSession.clear()
+                                },
+                                onPrev = { viewModel.previous?.let { navigateToChapter(it.number) } },
+                                onNext = { viewModel.next?.let { navigateToChapter(it.number) } },
+                                onSeries = ::exitReader,
                                 onOpenComments = { showCommentsSheet = true },
                                 onOpenRecommended = onOpenSeries,
                             )
@@ -1351,10 +1418,14 @@ fun ReaderScreen(
                                     recommended = viewModel.recommended,
                                     hasComments = viewModel.chapterId > 0L,
                                     autoAdvanceEnabled = settings.autoNextChapter && !autoNextCancelled,
-                                    onCancelAutoAdvance = { autoNextCancelled = true },
-                                    onPrev = { viewModel.previous?.let { onNavigate(it.number) } },
-                                    onNext = { viewModel.next?.let { onNavigate(it.number) } },
-                                    onSeries = onBack,
+                                    onCancelAutoAdvance = {
+                                        autoNextCancelled = true
+                                        autoScrollReachedEnd = false
+                                        ReaderAutoScrollSession.clear()
+                                    },
+                                    onPrev = { viewModel.previous?.let { navigateToChapter(it.number) } },
+                                    onNext = { viewModel.next?.let { navigateToChapter(it.number) } },
+                                    onSeries = ::exitReader,
                                     onOpenComments = { showCommentsSheet = true },
                                     onOpenRecommended = onOpenSeries,
                                 )
@@ -1557,6 +1628,8 @@ fun ReaderScreen(
                             onChangeSpeed = { sp -> viewModel.updateSettings { it.copy(autoScrollSpeed = sp) } },
                             onStop = {
                                 autoScrolling = false
+                                autoScrollReachedEnd = false
+                                ReaderAutoScrollSession.clear()
                                 autoScrollPaused = false
                                 autoScrollHeld = false
                                 autoScrollZone = null
@@ -1657,7 +1730,7 @@ fun ReaderScreen(
                                         .size(40.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(overlayButtonBg)
-                                        .clickable(onClick = onBack),
+                                        .clickable(onClick = ::exitReader),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(
@@ -1878,6 +1951,8 @@ fun ReaderScreen(
                                         .background(if (autoScrolling) AsuraPurple else overlayButtonBg)
                                         .clickable {
                                             autoScrolling = !autoScrolling
+                                            autoScrollReachedEnd = false
+                                            if (!autoScrolling) ReaderAutoScrollSession.clear()
                                             autoScrollPaused = false
                                             autoScrollHeld = false
                                             if (autoScrolling) chromeVisible = false
@@ -1928,7 +2003,7 @@ fun ReaderScreen(
                                         .height(44.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(if (hasPrev) AsuraPurple else AsuraPurple.copy(alpha = 0.32f))
-                                        .clickable(enabled = hasPrev) { previous?.let { onNavigate(it.number) } }
+                                        .clickable(enabled = hasPrev) { previous?.let { navigateToChapter(it.number) } }
                                         .padding(horizontal = 14.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1991,7 +2066,7 @@ fun ReaderScreen(
                                         .height(44.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(if (canGoNext) AsuraPurple else AsuraPurple.copy(alpha = 0.32f))
-                                        .clickable(enabled = canGoNext) { if (canGoNext) onNavigate(next.number) }
+                                        .clickable(enabled = canGoNext) { if (canGoNext) navigateToChapter(next.number) }
                                         .padding(horizontal = 14.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -2033,7 +2108,7 @@ fun ReaderScreen(
             onSelect = { ch ->
                 showChapterPicker = false
                 if (ch.number != number) {
-                    onNavigate(ch.number)
+                    navigateToChapter(ch.number)
                 }
             },
         )
@@ -2045,6 +2120,8 @@ fun ReaderScreen(
             autoScrolling = autoScrolling,
             onToggleAutoScroll = {
                 autoScrolling = !autoScrolling
+                autoScrollReachedEnd = false
+                if (!autoScrolling) ReaderAutoScrollSession.clear()
                 autoScrollPaused = false
                 autoScrollHeld = false
                 if (!autoScrolling) subPixelOffset = 0f
