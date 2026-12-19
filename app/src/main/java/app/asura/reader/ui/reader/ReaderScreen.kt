@@ -1,12 +1,18 @@
 package app.asura.reader.ui.reader
 
 import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
 import android.os.Build
+import android.text.format.DateFormat
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -57,6 +63,9 @@ import androidx.compose.material.icons.automirrored.filled.Comment
 import androidx.compose.material.icons.automirrored.filled.NavigateBefore
 import androidx.compose.material.icons.automirrored.filled.NavigateNext
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.BatteryAlert
+import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.BatteryStd
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DownloadDone
@@ -1511,7 +1520,7 @@ fun ReaderScreen(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 18.dp),
+                        .padding(start = 16.dp, end = 16.dp, bottom = 44.dp),
                 ) {
                     Row(
                         modifier = Modifier
@@ -2628,22 +2637,128 @@ private fun ReaderPercentBadge(
     chapterNumber: Double,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    var batteryPercent by remember { mutableIntStateOf(-1) }
+    var isCharging by remember { mutableStateOf(false) }
+    var timeText by remember {
+        mutableStateOf(DateFormat.getTimeFormat(context).format(java.util.Date()))
+    }
+
+    DisposableEffect(context) {
+        val batteryFilter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+        val batteryReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent == null) return
+                val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+                if (level >= 0) {
+                    batteryPercent = (level * 100f / scale).toInt().coerceIn(0, 100)
+                }
+                val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                    status == BatteryManager.BATTERY_STATUS_FULL
+            }
+        }
+        val sticky = ContextCompat.registerReceiver(
+            context,
+            batteryReceiver,
+            batteryFilter,
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        if (sticky != null) batteryReceiver.onReceive(context, sticky)
+
+        val timeFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_TIME_TICK)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        val timeReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                timeText = DateFormat.getTimeFormat(context).format(java.util.Date())
+            }
+        }
+        ContextCompat.registerReceiver(
+            context,
+            timeReceiver,
+            timeFilter,
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        timeText = DateFormat.getTimeFormat(context).format(java.util.Date())
+
+        onDispose {
+            runCatching { context.unregisterReceiver(batteryReceiver) }
+            runCatching { context.unregisterReceiver(timeReceiver) }
+        }
+    }
+
     val pct = readPercentState.value
     val hudLabel = if (isPagedMode && totalPages > 0) {
         "${(currentPageProvider() + 1).coerceAtMost(totalPages)}/$totalPages · $pct%"
     } else {
         "Ch. ${chapterNumber.chapterKey()} · $pct%"
     }
-    Text(
-        text = hudLabel,
-        fontSize = 11.sp,
-        fontWeight = FontWeight.SemiBold,
-        color = Color.White.copy(alpha = 0.86f),
+    val subtleColor = Color.White.copy(alpha = 0.86f)
+    val dimColor = Color.White.copy(alpha = 0.45f)
+    val batteryColor = when {
+        isCharging -> Color(0xFF86EFAC)
+        batteryPercent in 0..15 -> Color(0xFFFCA5A5)
+        else -> subtleColor
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
             .background(Color.Black.copy(alpha = 0.56f))
             .padding(horizontal = 8.dp, vertical = 3.dp),
-    )
+    ) {
+        Text(
+            text = hudLabel,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = subtleColor,
+        )
+        Text(
+            text = "·",
+            fontSize = 11.sp,
+            color = dimColor,
+        )
+        Text(
+            text = timeText,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            color = subtleColor,
+        )
+        if (batteryPercent >= 0) {
+            Text(
+                text = "·",
+                fontSize = 11.sp,
+                color = dimColor,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Icon(
+                    imageVector = when {
+                        isCharging -> Icons.Default.BatteryChargingFull
+                        batteryPercent <= 15 -> Icons.Default.BatteryAlert
+                        else -> Icons.Default.BatteryStd
+                    },
+                    contentDescription = null,
+                    tint = batteryColor,
+                    modifier = Modifier.size(12.dp),
+                )
+                Text(
+                    text = "$batteryPercent%",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = batteryColor,
+                )
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
