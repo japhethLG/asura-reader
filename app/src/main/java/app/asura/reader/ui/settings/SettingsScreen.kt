@@ -890,7 +890,7 @@ fun SettingsScreen(
 
                         if (appSettings.autoDeleteAfterRead) {
                             Spacer(Modifier.height(4.dp))
-                            Text("Keep latest downloaded chapters", style = MaterialTheme.typography.labelMedium, color = AsuraTextMuted)
+                            Text("Keep recently read chapters (buffer)", style = MaterialTheme.typography.labelMedium, color = AsuraTextMuted)
                             Spacer(Modifier.height(6.dp))
                             AsuraSegmentedTabs(
                                 options = AppPrefs.KEEP_LAST_OPTIONS.map { n -> n to if (n == 0) "None" else "$n" },

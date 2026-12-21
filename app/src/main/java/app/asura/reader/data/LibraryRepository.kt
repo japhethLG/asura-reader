@@ -1116,7 +1116,8 @@ class LibraryRepository(
 
     /**
      * Deletes finished downloaded chapters for [seriesId] (`readPercent >= FINISHED_READ_PERCENT`),
-     * keeping the most recent [keepLast] downloaded chapters and never removing [excludeChapter].
+     * keeping the [keepLast] most recently finished chapters as a re-read buffer (unread/unfinished
+     * downloads are never deleted and never consume the buffer) and never removing [excludeChapter].
      */
     suspend fun cleanupReadDownloads(seriesId: Long, excludeChapter: Double? = null): Int = withContext(Dispatchers.IO) {
         val keepLast = appPrefs.current.keepLastDownloaded.coerceAtLeast(0)
@@ -1134,19 +1135,25 @@ class LibraryRepository(
     companion object {
         const val FINISHED_READ_PERCENT = 92
 
-        /** Pure-JVM selector: only finished chapters (`isRead && readPercent >= 92`) outside [keepLast] and [excludeChapter]. */
+        /**
+         * Pure-JVM selector: keeps the [keepLast] most recently finished downloaded chapters as a
+         * re-read buffer, and marks only older finished downloads (`isRead && readPercent >= 92`)
+         * for deletion. Unread/partial downloads are never deleted and do not consume the buffer.
+         */
         internal fun selectFinishedDownloadsToDelete(
             downloaded: List<ChapterRow>,
             keepLast: Int,
             excludeChapter: Double? = null,
         ): List<ChapterRow> {
-            val sorted = downloaded.sortedByDescending { it.number }
-            val toKeep = sorted.take(keepLast.coerceAtLeast(0)).mapTo(HashSet()) { it.number }
-            return sorted.filter { ch ->
-                ch.isRead &&
-                    ch.readPercent >= FINISHED_READ_PERCENT &&
-                    ch.number != excludeChapter &&
-                    ch.number !in toKeep
+            val finished = downloaded
+                .filter { ch -> ch.isRead && ch.readPercent >= FINISHED_READ_PERCENT }
+                .sortedWith(
+                    compareByDescending<ChapterRow> { it.readAt ?: 0L }
+                        .thenByDescending { it.number },
+                )
+            val toKeep = finished.take(keepLast.coerceAtLeast(0)).mapTo(HashSet()) { it.number }
+            return finished.filter { ch ->
+                ch.number != excludeChapter && ch.number !in toKeep
             }
         }
     }

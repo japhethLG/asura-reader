@@ -239,6 +239,8 @@ fun ReaderScreen(
     seriesId: Long,
     number: Double,
     onBack: () -> Unit,
+    onHome: () -> Unit = onBack,
+    onOpenCurrentSeries: () -> Unit = onBack,
     onNavigate: (Double) -> Unit,
     onOpenSeries: (String) -> Unit = {},
     onOpenLogin: () -> Unit = {},
@@ -288,6 +290,16 @@ fun ReaderScreen(
     fun exitReader() {
         ReaderAutoScrollSession.clear()
         onBack()
+    }
+
+    fun exitToHome() {
+        ReaderAutoScrollSession.clear()
+        onHome()
+    }
+
+    fun exitToSeries() {
+        ReaderAutoScrollSession.clear()
+        onOpenCurrentSeries()
     }
 
     val latestSpeed by rememberUpdatedState(settings.autoScrollSpeed)
@@ -1294,7 +1306,7 @@ fun ReaderScreen(
                                 },
                                 onPrev = { viewModel.previous?.let { navigateToChapter(it.number) } },
                                 onNext = { viewModel.next?.let { navigateToChapter(it.number) } },
-                                onSeries = ::exitReader,
+                                onSeries = ::exitToSeries,
                                 onOpenComments = { showCommentsSheet = true },
                                 onOpenRecommended = onOpenSeries,
                             )
@@ -1434,7 +1446,7 @@ fun ReaderScreen(
                                     },
                                     onPrev = { viewModel.previous?.let { navigateToChapter(it.number) } },
                                     onNext = { viewModel.next?.let { navigateToChapter(it.number) } },
-                                    onSeries = ::exitReader,
+                                    onSeries = ::exitToSeries,
                                     onOpenComments = { showCommentsSheet = true },
                                     onOpenRecommended = onOpenSeries,
                                 )
@@ -1733,86 +1745,80 @@ fun ReaderScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                // Website Home / Back rounded-square button
+                                // Home button -> returns straight to the Home tab
                                 Box(
                                     modifier = Modifier
                                         .size(40.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(overlayButtonBg)
-                                        .clickable(onClick = ::exitReader),
+                                        .clickable(onClick = ::exitToHome),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(
                                         imageVector = Icons.Outlined.Home,
-                                        contentDescription = "Back to series",
+                                        contentDescription = "Go to Home",
                                         tint = Color.White,
                                         modifier = Modifier.size(21.dp),
                                     )
                                 }
 
-                                // Series cover thumbnail + stacked Series Title / Chapter label
+                                // Series cover + Series Title -> opens manhwa detail page
+                                // (Chapter number is already shown in the bottom chapter selector.)
                                 Row(
                                     modifier = Modifier
                                         .weight(1f)
                                         .clip(RoundedCornerShape(8.dp))
-                                        .clickable { showChapterPicker = true }
+                                        .clickable(onClick = ::exitToSeries)
                                         .padding(vertical = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     if (viewModel.seriesCover.isNotBlank()) {
                                         Cover(
                                             url = viewModel.seriesCover,
                                             contentDescription = viewModel.seriesTitle,
                                             modifier = Modifier
-                                                .size(width = 34.dp, height = 46.dp)
+                                                .size(width = 30.dp, height = 40.dp)
                                                 .clip(RoundedCornerShape(6.dp)),
                                         )
                                     }
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
                                         Text(
-                                            text = viewModel.seriesTitle,
-                                            fontSize = 12.sp,
-                                            color = AsuraTextSubtle,
-                                            maxLines = 1,
+                                            text = viewModel.seriesTitle.ifBlank { "Series" },
+                                            fontSize = 13.sp,
+                                            lineHeight = 16.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color.White,
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            Text(
-                                                text = buildString {
-                                                    append(number.chapterLabel())
-                                                    viewModel.chapterTitle?.takeIf { it.isNotBlank() }?.let {
-                                                        append(" — ").append(it)
-                                                    }
-                                                },
-                                                fontSize = 15.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = Color.White,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false),
-                                            )
-                                            if (viewModel.offline) {
-                                                Text(
-                                                    text = "OFFLINE",
-                                                    fontSize = 9.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = AsuraAccent,
-                                                    modifier = Modifier
-                                                        .background(AsuraPurple.copy(alpha = 0.25f), RoundedCornerShape(4.dp))
-                                                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                                                )
-                                            }
-                                            if (appSettings.incognitoMode) {
-                                                Icon(
-                                                    imageVector = Icons.Default.VisibilityOff,
-                                                    contentDescription = "Incognito active",
-                                                    tint = AsuraHiatus,
-                                                    modifier = Modifier.size(14.dp),
-                                                )
+                                        if (viewModel.offline || appSettings.incognitoMode) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                if (viewModel.offline) {
+                                                    Text(
+                                                        text = "OFFLINE",
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = AsuraAccent,
+                                                        modifier = Modifier
+                                                            .background(AsuraPurple.copy(alpha = 0.25f), RoundedCornerShape(4.dp))
+                                                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                                                    )
+                                                }
+                                                if (appSettings.incognitoMode) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.VisibilityOff,
+                                                        contentDescription = "Incognito active",
+                                                        tint = AsuraHiatus,
+                                                        modifier = Modifier.size(13.dp),
+                                                    )
+                                                }
                                             }
                                         }
                                     }

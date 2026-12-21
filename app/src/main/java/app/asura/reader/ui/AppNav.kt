@@ -524,6 +524,24 @@ fun AppNav() {
                     seriesId = seriesId,
                     number = number,
                     onBack = { nav.popBackStack() },
+                    onHome = {
+                        nav.navigate(Routes.HOME) {
+                            popUpTo(nav.graph.findStartDestination().id) { inclusive = false }
+                            launchSingleTop = true
+                        }
+                    },
+                    onOpenCurrentSeries = {
+                        val prev = nav.previousBackStackEntry
+                        val prevIsSameSeries = prev?.destination?.route == Routes.SERIES &&
+                            prev.arguments?.getLong("seriesId") == seriesId
+                        if (prevIsSameSeries) {
+                            nav.popBackStack()
+                        } else {
+                            nav.navigate(Routes.series(seriesId, "")) {
+                                popUpTo(Routes.READER) { inclusive = true }
+                            }
+                        }
+                    },
                     onNavigate = { next ->
                         // Replace the current reader entry so chapter hopping doesn't
                         // grow the back stack.
